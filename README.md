@@ -6,7 +6,32 @@ three-layer loop rather than only a sample/tools graph.
 
 ## The loop
 
-![One Microdex session](Arch.png)
+```mermaid
+flowchart TD
+  tui["Node TUI process<br/>keyboard and render"]
+  serve["coroutine serve<br/>readline blocks pool thread asyncio_0"]
+  subq["submissions<br/>asyncio.Queue, one per Session"]
+  sloop["coroutine submission_loop<br/>wait for recv_submission or active_task"]
+  rtask["coroutine RegularTask.run<br/>while pending"]
+  rturn["await run_turn<br/>same Task, not a new coroutine"]
+  worker["pool thread<br/>sample streams HTTP, tools run the batch"]
+  streamq["LangGraph AsyncQueue"]
+  evq["events<br/>asyncio.Queue, one per Session"]
+  fwd["coroutine _forward_events"]
+  iq["InputQueue<br/>deque plus Lock"]
+
+  tui -->|"stdin JSON"| serve
+  serve -->|"start_turn"| subq --> sloop
+  sloop -->|"active_task is None"| rtask
+  sloop -->|"task already running"| iq
+  rtask --> rturn --> worker
+  worker -->|"call_soon_threadsafe"| streamq -->|"wake astream"| rturn
+  rturn -->|"session.emit"| evq
+  sloop --> evq
+  worker -->|"approval via run_coroutine_threadsafe"| evq
+  evq --> fwd -->|"stdout JSON"| tui
+  iq -->|"drain_input, while pending, or reap"| rturn
+```
 
 One MicrodexThread is one conversation, not one operating-system thread. It
 owns one Session. A Session runs one long-lived submission_loop and at most one
@@ -25,7 +50,15 @@ graph has already finished. Use `/interrupt` or Ctrl+C to cancel the task.
 
 ## What happens to a prompt
 
-![run_turn graph](TurnGraph.png)
+```mermaid
+flowchart TD
+  startNode([START]) --> sample["sample<br/>stream the model and store reasoning beside the assistant message"]
+  sample -->|"pending_calls is non-empty"| tools["tools<br/>patch and shell wait for approval; read_file and rg may run together"]
+  sample -->|"pending_calls is empty"| drain["drain_input<br/>input_queue.drain"]
+  tools --> drain
+  drain -->|"needs_follow_up"| sample
+  drain -->|"otherwise"| endNode([END])
+```
 
 1. The client submits TurnInput to SessionIo.
 2. submission_loop starts a RegularTask when `active_task` is `None`.
