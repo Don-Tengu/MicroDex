@@ -1,5 +1,6 @@
 import { emitKeypressEvents } from "node:readline";
 import type { KeyPress } from "./protocol.ts";
+import { clearScreen, paintScreenLine } from "./theme.ts";
 
 export type MouseEvent = {
   kind: "move" | "down" | "up" | "wheel";
@@ -7,6 +8,8 @@ export type MouseEvent = {
   y: number;
   button: number;
   delta: -1 | 0 | 1;
+  /** True while a button is held during a motion report. */
+  pressed: boolean;
 };
 
 export class Terminal {
@@ -43,7 +46,9 @@ export class Terminal {
 
   draw(lines: string[]): void {
     if (!this.active) return;
-    process.stdout.write(`\x1b[2J\x1b[H${lines.join("\r\n")}`);
+    const columns = Math.max(1, process.stdout.columns || 80);
+    const painted = lines.map((line) => paintScreenLine(line, columns));
+    process.stdout.write(`${clearScreen}${painted.join("\r\n")}`);
   }
 
   restore(): void {
@@ -104,6 +109,7 @@ export class Terminal {
       y: Math.max(0, Number(match[3]) - 1),
       button: code & 3,
       delta: wheel ? ((code & 1) === 0 ? -1 : 1) : 0,
+      pressed: motion && (code & 3) !== 3,
     });
   }
 

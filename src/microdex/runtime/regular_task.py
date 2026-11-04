@@ -99,6 +99,7 @@ class RegularTask:
                 )
 
     async def _forward_graph_event(self, graph_event: StreamEvent) -> None:
+        arguments = graph_event.get("tool_arguments")
         await self.session.emit(
             event_msg(
                 graph_event["kind"],
@@ -109,5 +110,6 @@ class RegularTask:
                 tool_name=graph_event["tool_name"],
                 tool_call_id=graph_event["tool_call_id"],
                 ok=graph_event["ok"],
+                tool_arguments=arguments if isinstance(arguments, dict) else None,
             )
         )

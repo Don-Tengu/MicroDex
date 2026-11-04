@@ -11,7 +11,7 @@ cover `read_file` and `rg`.
 """
 
 from collections.abc import Callable
-from typing import Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from langgraph.config import get_stream_writer
 
@@ -24,6 +24,7 @@ class StreamEvent(TypedDict):
     tool_name: str
     tool_call_id: str
     ok: bool
+    tool_arguments: NotRequired[dict[str, Any]]
 
 
 Emit = Callable[[StreamEvent], None]
@@ -46,16 +47,20 @@ def tool_start(call: ToolCallState) -> StreamEvent:
         "tool_name": call["name"],
         "tool_call_id": call["id"],
         "ok": True,
+        "tool_arguments": dict(call["arguments"]),
     }
 
 
 def tool_end(call: ToolCallState, result: ToolResult) -> StreamEvent:
+    """`text` is the tool output. The CLI prints only the name and status."""
+
     return {
         "kind": "tool_end",
-        "text": "",
+        "text": result["output"],
         "tool_name": call["name"],
         "tool_call_id": call["id"],
         "ok": result["ok"],
+        "tool_arguments": dict(call["arguments"]),
     }
 
 

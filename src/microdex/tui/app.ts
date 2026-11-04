@@ -1,8 +1,11 @@
+import { spawn } from "node:child_process";
 import { RuntimeBridge } from "./bridge.ts";
+import { abbreviateHome, readGitBranch } from "./location.ts";
 import type { BridgeMessage, KeyPress, RuntimeEvent, SavedSession } from "./protocol.ts";
 import {
-  historyToTranscript,
   invalidateChatLayout,
+  chatCellAt,
+  chatHitAt,
   chatScrollAtThumbTop,
   chatScrollMetrics,
   chatScrollLimit,
@@ -13,10 +16,18 @@ import {
   renderChat,
   renderHome,
   renderResume,
-  type TranscriptEntry,
+  selectionText,
+  type TextSelection,
 } from "./render.ts";
 import { Terminal, type MouseEvent } from "./terminal.ts";
 import { WheelNormalizer } from "./scroll.ts";
+import {
+  historyToTranscript,
+  toggleTranscriptEntry,
+  type HitTarget,
+  type ToolEntry,
+  type TranscriptEntry,
+} from "./transcript.ts";
 
 type Page = "home" | "resume" | "changelog" | "chat" | "loading";
 
@@ -47,12 +58,16 @@ export class TuiApp {
   private draft = "";
   private sessions: SavedSession[] = [];
   private selectedSession = 0;
-  private threadId = "";
-  private title = "New session";
   private entries: TranscriptEntry[] = [];
+  private locationPath = "";
+  private locationBranch = "";
+  private locationRequest = 0;
   private busy = false;
   private streamOpen = false;
   private chatScroll = 0;
+  private selection: TextSelection | null = null;
+  private pointer: { line: number; col: number } | null = null;
+  private selecting = false;
   private readonly wheelNormalizer = new WheelNormalizer();
   private wheelFrameTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingWheelDelta = 0;
@@ -111,9 +126,8 @@ export class TuiApp {
         if (this.page === "resume") this.status = "";
         break;
       case "session_loaded":
-        this.threadId = message.session.thread_id;
         this.cwd = message.session.cwd || this.cwd;
-        this.title = message.title;
+        this.refreshLocation();
         this.entries = historyToTranscript(message.session.history || []);
         this.page = "chat";
         this.chatScroll = 0;
@@ -154,14 +168,14 @@ export class TuiApp {
         break;
       case "agent_message_content_delta":
         if (!this.streamOpen) {
-          this.entries.push({ role: "assistant", text: event.text || "" });
+          this.entries.push({ kind: "assistant", text: event.text || "" });
           this.streamOpen = true;
           transcriptChanged = true;
         } else {
           const last = this.entries[this.entries.length - 1];
-          if (last?.role === "assistant") last.text += event.text || "";
+          if (last?.kind === "assistant") last.text += event.text || "";
           else {
-            this.entries.push({ role: "assistant", text: event.text || "" });
+            this.entries.push({ kind: "assistant", text: event.text || "" });
           }
           transcriptChanged = true;
         }
@@ -169,20 +183,14 @@ export class TuiApp {
         break;
       case "tool_start":
         this.streamOpen = false;
-        this.entries.push({ role: "tool", text: `Running ${event.tool_name || "tool"}…` });
+        this.entries.push(runningTool(event));
         transcriptChanged = true;
-        this.status = `Running ${event.tool_name || "tool"}`;
         this.chatScroll = 0;
         break;
       case "tool_end":
         this.streamOpen = false;
-        this.entries.push({
-          role: "tool",
-          text: `${event.tool_name || "Tool"} ${event.ok ? "completed" : "failed"}`,
-        });
+        this.finishTool(event);
         transcriptChanged = true;
-        this.status = event.ok ? "Tool completed" : "Tool failed";
-        this.chatScroll = 0;
         break;
       case "tool_approval_requested":
         this.approval = {
@@ -211,7 +219,7 @@ export class TuiApp {
         this.busy = false;
         this.streamOpen = false;
         this.status = event.text || "Runtime error";
-        this.entries.push({ role: "system", text: event.text || "Runtime error" });
+        this.entries.push({ kind: "system", text: event.text || "Runtime error" });
         transcriptChanged = true;
         break;
       case "interrupt_ignored":
@@ -266,7 +274,7 @@ export class TuiApp {
   private onMouse(event: MouseEvent): void {
     if (this.closing || this.page === "loading") return;
     if (event.kind === "up") {
-      this.finishScrollbarDrag();
+      this.finishPointer();
       return;
     }
     if (this.approval) return;
@@ -288,7 +296,7 @@ export class TuiApp {
       if (this.pendingWheelDelta !== 0 && Math.sign(this.pendingWheelDelta) !== Math.sign(delta)) {
         this.pendingWheelDelta = 0;
       }
-      this.pendingWheelDelta = Math.max(-2, Math.min(2, this.pendingWheelDelta + delta));
+      this.pendingWheelDelta = Math.max(-9, Math.min(9, this.pendingWheelDelta + delta));
       if (!this.wheelFrameTimer) {
         this.wheelFrameTimer = setTimeout(() => this.flushWheelFrame(), 16);
       }
@@ -306,8 +314,12 @@ export class TuiApp {
         }
         return;
       }
+      if (this.selecting && event.kind === "move" && event.pressed) {
+        this.extendSelection(event.x, event.y, width, height);
+        return;
+      }
       if (event.kind === "down" && event.button === 0 && event.x >= width - 3 && event.x < width - 1) {
-        const metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll);
+        const metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
         const trackRow = event.y - metrics.transcriptTop;
         if (metrics.maxScroll > 0 && trackRow >= 0 && trackRow < metrics.transcriptHeight) {
           const onThumb = trackRow >= metrics.thumbTop && trackRow < metrics.thumbTop + metrics.thumbHeight;
@@ -319,6 +331,25 @@ export class TuiApp {
             this.render();
           }
         }
+      } else if (event.kind === "down" && event.button === 0) {
+        const cell = chatCellAt(this.entries, width, height, this.chatScroll, this.cwd, event.x, event.y);
+        this.pointer = cell ?? null;
+        this.selecting = false;
+        if (this.selection) {
+          this.selection = null;
+          this.render();
+        }
+      } else if (event.kind === "move" && event.pressed && this.pointer) {
+        const cell = chatCellAt(this.entries, width, height, this.chatScroll, this.cwd, event.x, event.y);
+        if (!cell || (cell.line === this.pointer.line && cell.col === this.pointer.col)) return;
+        this.selecting = true;
+        this.selection = {
+          anchorLine: this.pointer.line,
+          anchorCol: this.pointer.col,
+          headLine: cell.line,
+          headCol: cell.col,
+        };
+        this.render();
       }
       return;
     }
@@ -366,7 +397,7 @@ export class TuiApp {
     height: number,
     grabOffset: number,
   ): boolean {
-    const metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll);
+    const metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
     const trackRow = pointerY - metrics.transcriptTop;
     const requestedThumbTop = trackRow - grabOffset;
     const nextScroll = chatScrollAtThumbTop(metrics, requestedThumbTop);
@@ -378,6 +409,63 @@ export class TuiApp {
   private finishScrollbarDrag(): void {
     this.scrollbarDragging = false;
     this.scrollbarGrabOffset = 0;
+  }
+
+  private finishPointer(): void {
+    const wasSelecting = this.selecting;
+    const pointer = this.pointer;
+    this.finishScrollbarDrag();
+    this.pointer = null;
+    this.selecting = false;
+    if (wasSelecting) {
+      this.copySelection();
+      return;
+    }
+    if (!pointer || this.page !== "chat" || this.approval) return;
+    const width = Math.max(40, process.stdout.columns || 80);
+    const height = Math.max(18, process.stdout.rows || 24);
+    const hit = chatHitAt(this.entries, width, height, this.chatScroll, this.cwd, pointer.col, this.screenRow(pointer.line, width, height));
+    if (hit) this.toggleHit(hit);
+  }
+
+  private screenRow(line: number, width: number, height: number): number {
+    const metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
+    return metrics.transcriptTop + (line - metrics.windowStart);
+  }
+
+  private extendSelection(x: number, y: number, width: number, height: number): void {
+    let metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
+    if (y < metrics.transcriptTop) this.scrollChat(2);
+    else if (y >= metrics.transcriptTop + metrics.transcriptHeight) this.scrollChat(-2);
+    metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
+    let cell = chatCellAt(this.entries, width, height, this.chatScroll, this.cwd, x, y);
+    if (!cell && this.pointer && metrics.totalLines > 0) {
+      const line = y < metrics.transcriptTop
+        ? metrics.windowStart
+        : Math.min(metrics.totalLines - 1, metrics.windowStart + metrics.transcriptHeight - 1);
+      cell = { line, col: Math.max(0, Math.min(x, width - 4)) };
+    }
+    if (!cell || !this.pointer) return;
+    this.selection = {
+      anchorLine: this.pointer.line,
+      anchorCol: this.pointer.col,
+      headLine: cell.line,
+      headCol: cell.col,
+    };
+    this.render();
+  }
+
+  private copySelection(): void {
+    if (!this.selection) return;
+    const width = Math.max(40, process.stdout.columns || 80);
+    const height = Math.max(18, process.stdout.rows || 24);
+    const lines = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd).wrappedLines;
+    const text = selectionText(lines, this.selection);
+    if (!text) return;
+    const child = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
+    child.on("error", () => {});
+    child.stdin.write(text);
+    child.stdin.end();
   }
 
   private flushWheelFrame(): void {
@@ -493,7 +581,7 @@ export class TuiApp {
   private scrollChat(delta: number): void {
     const width = Math.max(40, process.stdout.columns || 80);
     const height = Math.max(18, process.stdout.rows || 24);
-    const limit = chatScrollLimit(this.entries, width, height);
+    const limit = chatScrollLimit(this.entries, width, height, this.cwd);
     this.chatScroll = Math.max(0, Math.min(limit, this.chatScroll + delta));
   }
 
@@ -521,6 +609,60 @@ export class TuiApp {
     this.approval = undefined;
   }
 
+  private refreshLocation(): void {
+    const cwd = this.cwd;
+    const path = abbreviateHome(cwd);
+    this.locationPath = path;
+    this.locationBranch = "";
+    const request = ++this.locationRequest;
+    void readGitBranch(cwd).then((branch) => {
+      if (this.closing || request !== this.locationRequest || this.cwd !== cwd) return;
+      this.locationBranch = branch || "";
+      if (this.page === "chat") this.render();
+    });
+  }
+
+  private finishTool(event: RuntimeEvent): void {
+    const existing = findTool(this.entries, event.tool_call_id || "");
+    const output = event.text || "";
+    const ok = event.ok !== false;
+    if (existing) {
+      existing.output = output;
+      existing.ok = ok;
+      existing.running = false;
+      if (event.tool_arguments) existing.args = event.tool_arguments;
+      if (event.tool_name) existing.name = event.tool_name;
+      return;
+    }
+    this.entries.push({
+      kind: "tool",
+      callId: event.tool_call_id || "",
+      name: event.tool_name || "tool",
+      args: event.tool_arguments || {},
+      output,
+      ok,
+      running: false,
+      expanded: false,
+      groupOpen: false,
+    });
+  }
+
+  private toggleHit(target: HitTarget): void {
+    const width = Math.max(40, process.stdout.columns || 80);
+    const height = Math.max(18, process.stdout.rows || 24);
+    const before = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
+    const hit = before.hits.find((item) => sameTarget(item.target, target));
+    if (!hit) return;
+    if (!toggleTranscriptEntry(this.entries, target, width - 3)) return;
+    invalidateChatLayout(this.entries);
+    const after = chatScrollMetrics(this.entries, width, height, 0, this.cwd);
+    const delta = after.totalLines - before.totalLines;
+    const viewportEnd = before.totalLines - before.scroll;
+    const next = hit.start >= viewportEnd ? before.scroll + delta : before.scroll;
+    this.chatScroll = Math.max(0, Math.min(after.maxScroll, next));
+    this.render();
+  }
+
   private startSession(cwd: string, prompt?: string, threadId?: string): void {
     this.initialPrompt = prompt;
     this.page = "loading";
@@ -529,10 +671,7 @@ export class TuiApp {
   }
 
   private submit(text: string): void {
-    if (this.entries.length === 0) {
-      this.title = text.trim().split(/\r?\n/, 1)[0] || "New session";
-    }
-    this.entries.push({ role: "user", text });
+    this.entries.push({ kind: "user", text, expanded: false });
     invalidateChatLayout(this.entries);
     this.chatScroll = 0;
     this.status = this.busy ? "Steering message sent" : "Working";
@@ -559,13 +698,15 @@ export class TuiApp {
         height,
         provider: this.provider,
         model: this.model,
-        title: this.title,
-        threadId: this.threadId,
+        branch: this.locationBranch,
+        path: this.locationPath || abbreviateHome(this.cwd),
+        cwd: this.cwd,
         entries: this.entries,
         busy: this.busy,
         status: this.status,
         draft: this.draft,
         scroll: this.chatScroll,
+        selection: this.selection,
       });
     } else if (this.page === "changelog") {
       lines = renderChangelog(width, height, this.changelog, this.cwd);
@@ -613,6 +754,33 @@ export class TuiApp {
     this.bridge.stop();
     this.shutdownTimer = setTimeout(() => this.bridge.kill(), 3000);
   }
+}
+
+function runningTool(event: RuntimeEvent): ToolEntry {
+  return {
+    kind: "tool",
+    callId: event.tool_call_id || "",
+    name: event.tool_name || "tool",
+    args: event.tool_arguments || {},
+    output: "",
+    ok: true,
+    running: true,
+    expanded: false,
+    groupOpen: false,
+  };
+}
+
+function findTool(entries: TranscriptEntry[], callId: string): ToolEntry | undefined {
+  if (!callId) return undefined;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry?.kind === "tool" && entry.callId === callId) return entry;
+  }
+  return undefined;
+}
+
+function sameTarget(left: HitTarget, right: HitTarget): boolean {
+  return left.kind === right.kind && left.index === right.index;
 }
 
 function removeLastCharacter(value: string): string {

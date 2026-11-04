@@ -1,21 +1,28 @@
-import type { HistoryMessage, SavedSession } from "./protocol.ts";
+import type { SavedSession } from "./protocol.ts";
+import {
+  RESET,
+  border,
+  muted,
+  screenBg,
+  scrollThumb,
+  scrollTrack,
+  selectionBg,
+  text,
+  textSecondary,
+  warning,
+} from "./theme.ts";
+import {
+  layoutTranscript,
+  type HitTarget,
+  type TranscriptEntry,
+  type TranscriptHit,
+} from "./transcript.ts";
 
-export type TranscriptEntry = {
-  role: "user" | "assistant" | "tool" | "system";
-  text: string;
-};
+export type { HitTarget, TranscriptEntry };
 
-const RESET = "\x1b[0m";
-const DIM = "\x1b[90m";
-const CYAN = "\x1b[36m";
-const WHITE = "\x1b[97m";
-const YELLOW = "\x1b[33m";
-const RED = "\x1b[31m";
 const REVERSE = "\x1b[7m";
-const SCROLL_TRACK = "\x1b[90m│\x1b[0m";
-const SCROLL_THUMB = "\x1b[7m \x1b[0m";
 const HOME_MENU_ITEMS = ["Resume Session", "Changelog", "Quit"];
-const transcriptLayoutCache = new WeakMap<TranscriptEntry[], Map<number, string[]>>();
+const transcriptLayoutCache = new WeakMap<TranscriptEntry[], Map<string, { lines: string[]; hits: TranscriptHit[] }>>();
 
 type HomeMenuLayout = {
   cardWidth: number;
@@ -88,19 +95,19 @@ export function renderHome(view: {
         ? `${REVERSE}${line}${RESET}`
         : line
       : index === 1
-        ? `${WHITE}${line}${RESET}`
+        ? `${text}${line}${RESET}`
         : index === 2
-          ? `${DIM}${line}${RESET}`
+          ? `${muted}${line}${RESET}`
           : line;
     put(lines, start + index, center(styled, cardWidth, view.width));
   });
 
   put(lines, view.height - 6, fit(`  ${view.status || "Type a task and press Enter to start in this directory."}`, view.width));
-  put(lines, view.height - 5, fit(`  ${DIM}${view.cwd}${RESET}`, view.width));
+  put(lines, view.height - 5, fit(`  ${muted}${view.cwd}${RESET}`, view.width));
   put(lines, view.height - 4, `+${"-".repeat(view.width - 2)}+`);
   put(lines, view.height - 3, `| ${fit(`› ${view.draft}`, view.width - 4)} |`);
-  put(lines, view.height - 2, fit(`${DIM}  ↑↓ menu  ·  Enter select/send  ·  Ctrl+Q quit${RESET}`, view.width));
-  put(lines, view.height - 1, fit(`${DIM}  ${view.provider} / ${view.model}  ·  ${view.cwd}${RESET}`, view.width));
+  put(lines, view.height - 2, fit(`${muted}  ↑↓ menu  ·  Enter select/send  ·  Ctrl+Q quit${RESET}`, view.width));
+  put(lines, view.height - 1, fit(`${muted}  ${view.provider} / ${view.model}  ·  ${view.cwd}${RESET}`, view.width));
   return lines;
 }
 
@@ -138,9 +145,9 @@ export function renderResume(view: {
   status: string;
 }): string[] {
   const lines = blankFrame(view.width, view.height);
-  put(lines, 0, fit(`${WHITE}Resume Session${RESET}${DIM}  ${view.cwd}${RESET}`, view.width));
-  put(lines, 1, fit(`${DIM}${view.sessions.length} sessions in this directory${RESET}`, view.width));
-  put(lines, 2, fit(DIM + "-".repeat(view.width) + RESET, view.width));
+  put(lines, 0, fit(`${text}Resume Session${RESET}${muted}  ${view.cwd}${RESET}`, view.width));
+  put(lines, 1, fit(`${muted}${view.sessions.length} sessions in this directory${RESET}`, view.width));
+  put(lines, 2, fit(muted + "-".repeat(view.width) + RESET, view.width));
 
   const { top, rows: availableRows } = resumeListLayout(view.height);
   const selected = Math.min(view.selected, Math.max(0, view.sessions.length - 1));
@@ -149,7 +156,7 @@ export function renderResume(view: {
     Math.min(selected - availableRows + 1, view.sessions.length - availableRows),
   );
   if (view.sessions.length === 0) {
-    put(lines, top, fit(`${DIM}No sessions found for this directory.${RESET}`, view.width));
+    put(lines, top, fit(`${muted}No sessions found for this directory.${RESET}`, view.width));
   } else {
     view.sessions.slice(startIndex, startIndex + availableRows).forEach((session, offset) => {
       const row = top + offset;
@@ -161,8 +168,8 @@ export function renderResume(view: {
     });
   }
 
-  if (view.status) put(lines, view.height - 3, fit(`${YELLOW}${view.status}${RESET}`, view.width));
-  put(lines, view.height - 2, fit(`${DIM}↑↓/PgUp/PgDn navigate  ·  hover/click resume  ·  Esc back${RESET}`, view.width));
+  if (view.status) put(lines, view.height - 3, fit(`${warning}${view.status}${RESET}`, view.width));
+  put(lines, view.height - 2, fit(`${muted}↑↓/PgUp/PgDn navigate  ·  hover/click resume  ·  Esc back${RESET}`, view.width));
   return lines;
 }
 
@@ -171,41 +178,52 @@ export function renderChat(view: {
   height: number;
   provider: string;
   model: string;
-  title: string;
-  threadId: string;
+  branch: string;
+  path: string;
+  cwd: string;
   entries: TranscriptEntry[];
   busy: boolean;
   status: string;
   draft: string;
   scroll: number;
+  selection?: TextSelection | null;
 }): string[] {
   const lines = blankFrame(view.width, view.height);
-  put(lines, 0, fit(`${WHITE}Microdex${RESET}  ${view.title}  ·  ${DIM}${view.threadId.slice(0, 8)}${RESET}`, view.width));
+  const location = view.branch
+    ? `${textSecondary}${view.branch}${RESET}  ${muted}${view.path}${RESET}`
+    : `${muted}${view.path}${RESET}`;
+  put(lines, 0, fit(location, view.width));
 
-  const metrics = chatScrollMetrics(view.entries, view.width, view.height, view.scroll);
-  const { transcriptTop, transcriptHeight, maxScroll, scroll } = metrics;
+  const metrics = chatScrollMetrics(view.entries, view.width, view.height, view.scroll, view.cwd);
+  const { transcriptTop, transcriptHeight, maxScroll } = metrics;
   const wrapped = metrics.wrappedLines;
-  const end = Math.max(0, wrapped.length - scroll);
-  const start = Math.max(0, end - transcriptHeight);
-  const visible = wrapped.slice(start, end);
-  visible.forEach((line, index) => put(lines, transcriptTop + index, line));
+  const start = metrics.windowStart;
+  const visible = wrapped.slice(start, start + transcriptHeight);
+  visible.forEach((line, index) => {
+    const shown = view.selection ? paintSelection(line, start + index, view.selection) : line;
+    put(lines, transcriptTop + index, padTranscript(shown, view.width - 3));
+  });
 
   if (maxScroll > 0) {
     for (let row = 0; row < transcriptHeight; row += 1) {
       const glyph = row >= metrics.thumbTop && row < metrics.thumbTop + metrics.thumbHeight
-        ? SCROLL_THUMB
-        : SCROLL_TRACK;
+        ? scrollThumb
+        : scrollTrack;
       const screenRow = transcriptTop + row;
       const current = lines[screenRow];
-      const plain = current.replace(/\x1b\[[0-9;]*m/g, "");
-      const content = plain.trim() ? current : " ".repeat(Math.max(0, view.width - 3));
+      const plain = current.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+      // A user-prompt padding row is spaces painted with the band color. Dropping it
+      // because trim() is empty removes the rows above and below the text.
+      const content = plain.trim() || current.includes("\x1b")
+        ? current
+        : " ".repeat(Math.max(0, view.width - 3));
       lines[screenRow] = `${content} ${glyph} `;
     }
   }
 
-  if (view.status) put(lines, view.height - 6, fit(`${DIM}${view.status}${RESET}`, view.width));
+  if (view.status) put(lines, view.height - 6, fit(`${muted}${view.status}${RESET}`, view.width));
   const frameWidth = Math.max(0, view.width - 2);
-  put(lines, view.height - 5, `${CYAN}╭${"─".repeat(frameWidth)}╮${RESET}`);
+  put(lines, view.height - 5, `${border}╭${"─".repeat(frameWidth)}╮${RESET}`);
 
   const composerInnerWidth = Math.max(0, view.width - 4);
   const providerModel = [view.provider, view.model].filter(Boolean).join(" · ");
@@ -217,22 +235,29 @@ export function renderChat(view: {
   put(
     lines,
     view.height - 4,
-    `${CYAN}│${RESET} ${WHITE}${promptText}${RESET}${spacer}${DIM}${modelText}${RESET} ${CYAN}│${RESET}`,
+    `${border}│${RESET} ${text}${promptText}${RESET}${spacer}${muted}${modelText}${RESET} ${border}│${RESET}`,
   );
-  put(lines, view.height - 3, `${CYAN}╰${"─".repeat(frameWidth)}╯${RESET}`);
-  put(lines, view.height - 1, fit(`${DIM}${view.busy ? "Enter steer" : "Enter send"}  ·  Ctrl+C interrupt  ·  Ctrl+Q quit${RESET}`, view.width));
+  put(lines, view.height - 3, `${border}╰${"─".repeat(frameWidth)}╯${RESET}`);
+  put(lines, view.height - 1, fit(`${muted}${view.busy ? "Enter steer" : "Enter send"}  ·  Ctrl+C interrupt  ·  Ctrl+Q quit${RESET}`, view.width));
   return lines;
 }
 
-export function chatScrollLimit(entries: TranscriptEntry[], width: number, height: number): number {
-  return chatScrollMetrics(entries, width, height, 0).maxScroll;
+export function chatScrollLimit(
+  entries: TranscriptEntry[],
+  width: number,
+  height: number,
+  cwd: string,
+): number {
+  return chatScrollMetrics(entries, width, height, 0, cwd).maxScroll;
 }
 
 export type ChatScrollMetrics = {
   wrappedLines: string[];
+  hits: TranscriptHit[];
   transcriptTop: number;
   transcriptHeight: number;
   totalLines: number;
+  windowStart: number;
   maxScroll: number;
   scroll: number;
   thumbHeight: number;
@@ -244,14 +269,17 @@ export function chatScrollMetrics(
   width: number,
   height: number,
   requestedScroll: number,
+  cwd: string,
 ): ChatScrollMetrics {
   const transcriptTop = 3;
   const transcriptBottom = Math.max(transcriptTop, height - 6);
   const transcriptHeight = transcriptBottom - transcriptTop;
-  const wrappedLines = cachedTranscriptLines(entries, width - 3);
+  const layout = cachedTranscriptLayout(entries, width - 3, cwd);
+  const wrappedLines = layout.lines;
   const totalLines = wrappedLines.length;
   const maxScroll = Math.max(0, totalLines - transcriptHeight);
   const scroll = Math.min(maxScroll, Math.max(0, requestedScroll));
+  const windowStart = Math.max(0, Math.max(0, totalLines - scroll) - transcriptHeight);
   const thumbHeight = maxScroll > 0
     ? Math.max(1, Math.min(transcriptHeight, Math.round((transcriptHeight * transcriptHeight) / totalLines)))
     : transcriptHeight;
@@ -263,9 +291,11 @@ export function chatScrollMetrics(
 
   return {
     wrappedLines,
+    hits: layout.hits,
     transcriptTop,
     transcriptHeight,
     totalLines,
+    windowStart,
     maxScroll,
     scroll,
     thumbHeight,
@@ -273,22 +303,159 @@ export function chatScrollMetrics(
   };
 }
 
+export type TextSelection = {
+  anchorLine: number;
+  anchorCol: number;
+  headLine: number;
+  headCol: number;
+};
+
+export function chatCellAt(
+  entries: TranscriptEntry[],
+  width: number,
+  height: number,
+  scroll: number,
+  cwd: string,
+  x: number,
+  y: number,
+): { line: number; col: number } | undefined {
+  if (x < 0 || x >= width - 3) return undefined;
+  const metrics = chatScrollMetrics(entries, width, height, scroll, cwd);
+  if (y < metrics.transcriptTop || y >= metrics.transcriptTop + metrics.transcriptHeight) return undefined;
+  const line = metrics.windowStart + (y - metrics.transcriptTop);
+  if (line < 0 || line >= metrics.totalLines) return undefined;
+  return { line, col: x };
+}
+
+export function selectionText(lines: string[], selection: TextSelection): string {
+  const range = normalizeSelection(selection);
+  const parts: string[] = [];
+  for (let line = range.startLine; line <= range.endLine && line < lines.length; line += 1) {
+    const plain = stripCsi(lines[line] ?? "");
+    const start = line === range.startLine ? range.startCol : 0;
+    const end = line === range.endLine ? range.endCol : Number.POSITIVE_INFINITY;
+    parts.push(sliceColumns(plain, start, end));
+  }
+  return parts.join("\n").replace(/\s+$/u, "");
+}
+
+export function chatHitAt(
+  entries: TranscriptEntry[],
+  width: number,
+  height: number,
+  scroll: number,
+  cwd: string,
+  x: number,
+  y: number,
+): HitTarget | undefined {
+  if (x < 0 || x >= width - 3) return undefined;
+  const metrics = chatScrollMetrics(entries, width, height, scroll, cwd);
+  if (y < metrics.transcriptTop || y >= metrics.transcriptTop + metrics.transcriptHeight) return undefined;
+  const index = metrics.windowStart + (y - metrics.transcriptTop);
+  return metrics.hits.find((hit) => index >= hit.start && index < hit.end)?.target;
+}
+
 export function invalidateChatLayout(entries: TranscriptEntry[]): void {
   transcriptLayoutCache.delete(entries);
 }
 
-function cachedTranscriptLines(entries: TranscriptEntry[], widthLimit: number): string[] {
+function normalizeSelection(selection: TextSelection): {
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+} {
+  const reversed =
+    selection.anchorLine > selection.headLine ||
+    (selection.anchorLine === selection.headLine && selection.anchorCol > selection.headCol);
+  const startLine = reversed ? selection.headLine : selection.anchorLine;
+  const startCol = reversed ? selection.headCol : selection.anchorCol;
+  const endLine = reversed ? selection.anchorLine : selection.headLine;
+  const endCol = (reversed ? selection.anchorCol : selection.headCol) + 1;
+  return { startLine, startCol, endLine, endCol };
+}
+
+function paintSelection(line: string, lineIndex: number, selection: TextSelection): string {
+  const range = normalizeSelection(selection);
+  if (lineIndex < range.startLine || lineIndex > range.endLine) return line;
+  const start = lineIndex === range.startLine ? range.startCol : 0;
+  const end = lineIndex === range.endLine ? range.endCol : Number.POSITIVE_INFINITY;
+  return highlightColumns(line, start, end);
+}
+
+function highlightColumns(line: string, start: number, end: number): string {
+  if (end <= start) return line;
+  let output = "";
+  let column = 0;
+  let index = 0;
+  let active = false;
+  let background = screenBg;
+  while (index < line.length) {
+    if (line[index] === "\u001b") {
+      const sequence = /^\x1b\[[0-9;?]*[ -/]*[@-~]/.exec(line.slice(index));
+      if (sequence) {
+        output += sequence[0];
+        if (sequence[0].includes("48;")) background = sequence[0];
+        index += sequence[0].length;
+        continue;
+      }
+    }
+    const character = Array.from(line.slice(index))[0] ?? "";
+    if (!character) break;
+    const characterWidth = width(character);
+    const next = column + characterWidth;
+    if (!active && column < end && next > start) {
+      output += selectionBg;
+      active = true;
+    } else if (active && column >= end) {
+      output += background;
+      active = false;
+    }
+    output += character;
+    column = next;
+    index += character.length;
+  }
+  return output;
+}
+
+function sliceColumns(text: string, start: number, end: number): string {
+  let output = "";
+  let column = 0;
+  for (const character of Array.from(text)) {
+    const characterWidth = width(character);
+    if (column >= end) break;
+    if (column + characterWidth > start) output += character;
+    column += characterWidth;
+  }
+  return output;
+}
+
+function stripCsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+function padTranscript(line: string, widthLimit: number): string {
+  const gap = widthLimit - width(line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""));
+  return gap > 0 ? line + " ".repeat(gap) : line;
+}
+
+function cachedTranscriptLayout(
+  entries: TranscriptEntry[],
+  widthLimit: number,
+  cwd: string,
+): { lines: string[]; hits: TranscriptHit[] } {
   let layouts = transcriptLayoutCache.get(entries);
   if (!layouts) {
-    layouts = new Map<number, string[]>();
+    layouts = new Map();
     transcriptLayoutCache.set(entries, layouts);
   }
-  let lines = layouts.get(widthLimit);
-  if (!lines) {
-    lines = wrapTranscript(entries, widthLimit);
-    layouts.set(widthLimit, lines);
+  const key = `${widthLimit}\0${cwd}`;
+  let layout = layouts.get(key);
+  if (!layout) {
+    layout = layoutTranscript(entries, widthLimit, cwd);
+    layouts.set(key, layout);
   }
-  return lines;
+  return layout;
 }
 
 export function chatScrollAtThumbTop(metrics: ChatScrollMetrics, requestedThumbTop: number): number {
@@ -302,11 +469,11 @@ export function chatScrollAtThumbTop(metrics: ChatScrollMetrics, requestedThumbT
 
 export function renderChangelog(width: number, height: number, linesIn: string[], cwd: string): string[] {
   const lines = blankFrame(width, height);
-  put(lines, 0, fit(`${WHITE}Changelog${RESET}  ${DIM}${cwd}${RESET}`, width));
-  put(lines, 1, fit(`${DIM}Recent repository commits${RESET}`, width));
+  put(lines, 0, fit(`${text}Changelog${RESET}  ${muted}${cwd}${RESET}`, width));
+  put(lines, 1, fit(`${muted}Recent repository commits${RESET}`, width));
   const available = Math.max(0, height - 5);
   linesIn.slice(0, available).forEach((line, index) => put(lines, 3 + index, fit(line, width - 2)));
-  put(lines, height - 2, fit(`${DIM}Esc back${RESET}`, width));
+  put(lines, height - 2, fit(`${muted}Esc back${RESET}`, width));
   return lines;
 }
 
@@ -332,42 +499,7 @@ export function renderApproval(
     `${approval.scroll + displayRows < details.length ? "↓ more" : ""}  y approve  ·  n / Esc deny`,
   ];
   const panel = box(content, cardWidth);
-  panel.forEach((line, index) => put(lines, y + index, " ".repeat(x) + `${YELLOW}${line}${RESET}`));
-  return lines;
-}
-
-export function historyToTranscript(history: HistoryMessage[]): TranscriptEntry[] {
-  const entries: TranscriptEntry[] = [];
-  for (const message of history) {
-    if (message.role === "user") {
-      entries.push({ role: "user", text: message.content });
-      continue;
-    }
-    if (message.role === "assistant") {
-      if (message.content) entries.push({ role: "assistant", text: message.content });
-      for (const call of message.tool_calls ?? []) {
-        entries.push({ role: "tool", text: `${call.name}  ${JSON.stringify(call.arguments)}` });
-      }
-      continue;
-    }
-    entries.push({ role: "tool", text: message.content });
-  }
-  return entries;
-}
-
-function wrapTranscript(entries: TranscriptEntry[], widthLimit: number): string[] {
-  const lines: string[] = [];
-  for (const entry of entries) {
-    const label = entry.role === "user" ? "› " : entry.role === "assistant" ? "Microdex  " : entry.role === "system" ? "· " : "◇ ";
-    const color = entry.role === "user" ? CYAN : entry.role === "assistant" ? WHITE : entry.role === "system" ? YELLOW : DIM;
-    const content = entry.text;
-    const wrapped = wrapText(content || " ", Math.max(8, widthLimit - width(label)));
-    wrapped.forEach((part, index) => {
-      const text = `${index === 0 ? label : "  "}${part}`;
-      lines.push(`${color}${fit(text, widthLimit)}${RESET}`);
-    });
-    lines.push("");
-  }
+  panel.forEach((line, index) => put(lines, y + index, " ".repeat(x) + `${warning}${line}${RESET}`));
   return lines;
 }
 
@@ -414,7 +546,7 @@ function center(text: string, itemWidth: number, totalWidth: number): string {
 }
 
 function fit(text: string, widthLimit: number): string {
-  const raw = text.replace(/\x1b\[[0-9;]*m/g, "");
+  const raw = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
   if (width(raw) <= widthLimit) return text + " ".repeat(Math.max(0, widthLimit - width(raw)));
   let output = "";
   let used = 0;

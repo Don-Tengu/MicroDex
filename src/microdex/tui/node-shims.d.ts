@@ -6,6 +6,12 @@ declare module "node:child_process" {
     kill(signal?: string): boolean;
   };
   export function spawn(command: string, args: string[], options: any): ChildProcess;
+  export function execFile(
+    file: string,
+    args: string[],
+    options: { timeout?: number; encoding?: "utf8" },
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ): void;
 }
 
 declare module "node:readline" {
