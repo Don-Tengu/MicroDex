@@ -16,6 +16,7 @@ from microdex.agent.graph import build_turn_graph
 from microdex.client import ModelClient
 from microdex.persistence.checkpointer import open_async_checkpointer
 from microdex.persistence.session_index import (
+    delete_saved_session,
     list_saved_sessions,
     load_saved_history,
     session_as_dict,
@@ -107,6 +108,18 @@ async def serve(args: argparse.Namespace) -> int:
                     op = request.get("op")
                     if op == "list_sessions":
                         target_cwd = Path(request.get("cwd") or cwd).expanduser().resolve()
+                        await send_sessions(target_cwd)
+                    elif op == "delete_session":
+                        thread_id = str(request.get("thread_id") or "")
+                        target_cwd = Path(request.get("cwd") or cwd).expanduser().resolve()
+                        if active_thread is not None and active_thread.id == thread_id:
+                            raise RuntimeError("Cannot delete the active session")
+                        await delete_saved_session(
+                            history_graph,
+                            saver,
+                            thread_id,
+                            target_cwd,
+                        )
                         await send_sessions(target_cwd)
                     elif op == "start_session":
                         target_cwd = Path(request.get("cwd") or cwd).expanduser().resolve()

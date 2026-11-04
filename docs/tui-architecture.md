@@ -60,6 +60,7 @@ navigation, hover and click on the launcher menu, normalized mouse-wheel
 transcript scrolling with frame-coalesced redraws, a proportional draggable
 scrollbar with a narrow track inset from the terminal edge and clickable gutter,
 a focused one-line composer,
-a single active conversation view, exact-directory session filtering, and
-recent Git commits for the Changelog screen. It does not yet include multiline
-editing, session deletion/forking, or session search.
+a single active conversation view, exact-directory session filtering, `d` to
+delete the selected resume-list session, and recent Git commits for the
+Changelog screen. It does not yet include multiline editing, session forking,
+or session search.

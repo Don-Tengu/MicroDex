@@ -273,7 +273,7 @@ async def _consume_until(thread: MicrodexThread, predicate) -> EventMsg:
 
 def _show_event(event: EventMsg) -> None:
     kind = event["kind"]
-    if kind == "agent_message_content_delta":
+    if kind in {"agent_message_content_delta", "reasoning_content_delta"}:
         detail = event["text"]
     elif kind in {"tool_start", "tool_end"}:
         detail = (

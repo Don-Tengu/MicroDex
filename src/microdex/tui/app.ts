@@ -58,6 +58,7 @@ export class TuiApp {
   private draft = "";
   private sessions: SavedSession[] = [];
   private selectedSession = 0;
+  private pendingDeletes = new Set<string>();
   private entries: TranscriptEntry[] = [];
   private locationPath = "";
   private locationBranch = "";
@@ -120,10 +121,13 @@ export class TuiApp {
         this.version = message.version;
         break;
       case "sessions_loaded":
-        this.sessions = message.sessions;
+        for (const id of [...this.pendingDeletes]) {
+          if (!message.sessions.some((session) => session.id === id)) this.pendingDeletes.delete(id);
+        }
+        this.sessions = message.sessions.filter((session) => !this.pendingDeletes.has(session.id));
         this.cwd = message.cwd;
         this.selectedSession = Math.min(this.selectedSession, Math.max(0, this.sessions.length - 1));
-        if (this.page === "resume") this.status = "";
+        if (this.page === "resume" && this.status === "Loading sessions…") this.status = "";
         break;
       case "session_loaded":
         this.cwd = message.session.cwd || this.cwd;
@@ -151,6 +155,10 @@ export class TuiApp {
       case "bridge_error":
         this.status = message.message;
         if (this.page === "loading") this.page = "home";
+        if (message.op === "delete_session") {
+          this.pendingDeletes.clear();
+          this.bridge.send({ op: "list_sessions", cwd: this.cwd });
+        }
         break;
       case "submitted":
         break;
@@ -166,7 +174,17 @@ export class TuiApp {
         this.streamOpen = false;
         this.status = "Working";
         break;
+      case "reasoning_content_delta":
+        this.appendThinking(event.text || "");
+        this.status = "Thinking\u2026";
+        transcriptChanged = true;
+        this.chatScroll = 0;
+        break;
+      case "reasoning_raw_content_delta":
+        break;
       case "agent_message_content_delta":
+        this.finishThinking();
+        this.status = "Responding\u2026";
         if (!this.streamOpen) {
           this.entries.push({ kind: "assistant", text: event.text || "" });
           this.streamOpen = true;
@@ -182,7 +200,9 @@ export class TuiApp {
         this.chatScroll = 0;
         break;
       case "tool_start":
+        this.finishThinking();
         this.streamOpen = false;
+        this.status = "Working";
         this.entries.push(runningTool(event));
         transcriptChanged = true;
         this.chatScroll = 0;
@@ -206,16 +226,19 @@ export class TuiApp {
         this.status = "Instruction queued for this turn";
         break;
       case "turn_completed":
+        transcriptChanged = this.finishThinking();
         this.busy = false;
         this.streamOpen = false;
         this.status = "Ready";
         break;
       case "turn_aborted":
+        transcriptChanged = this.finishThinking();
         this.busy = false;
         this.streamOpen = false;
         this.status = `Turn interrupted${event.reason ? `: ${event.reason}` : ""}`;
         break;
       case "error":
+        this.finishThinking();
         this.busy = false;
         this.streamOpen = false;
         this.status = event.text || "Runtime error";
@@ -265,7 +288,7 @@ export class TuiApp {
 
     if (this.page === "loading") return;
     if (this.page === "home") this.handleHomeKey(text, key);
-    else if (this.page === "resume") this.handleResumeKey(key);
+    else if (this.page === "resume") this.handleResumeKey(text, key);
     else if (this.page === "changelog") this.handleChangelogKey(key);
     else if (this.page === "chat") this.handleChatKey(text, key);
     this.render();
@@ -531,7 +554,7 @@ export class TuiApp {
     }
   }
 
-  private handleResumeKey(key: KeyPress): void {
+  private handleResumeKey(text: string, key: KeyPress): void {
     if (key.name === "escape") {
       this.page = "home";
       this.status = "";
@@ -546,7 +569,19 @@ export class TuiApp {
     } else if (key.name === "return") {
       const selected = this.sessions[this.selectedSession];
       if (selected) this.startSession(selected.cwd, undefined, selected.id);
+    } else if (!key.ctrl && !key.meta && !key.shift && (key.name === "d" || text === "d")) {
+      this.deleteSelectedSession();
     }
+  }
+
+  private deleteSelectedSession(): void {
+    const selected = this.sessions[this.selectedSession];
+    if (!selected || this.pendingDeletes.has(selected.id)) return;
+    this.pendingDeletes.add(selected.id);
+    this.sessions = this.sessions.filter((session) => session.id !== selected.id);
+    this.selectedSession = Math.min(this.selectedSession, Math.max(0, this.sessions.length - 1));
+    this.status = "";
+    this.bridge.send({ op: "delete_session", thread_id: selected.id, cwd: this.cwd });
   }
 
   private handleChangelogKey(key: KeyPress): void {
@@ -620,6 +655,33 @@ export class TuiApp {
       this.locationBranch = branch || "";
       if (this.page === "chat") this.render();
     });
+  }
+
+  private appendThinking(text: string): void {
+    const last = this.entries[this.entries.length - 1];
+    if (last?.kind === "thinking" && last.running) {
+      last.text += text;
+      return;
+    }
+    this.finishThinking();
+    this.entries.push({
+      kind: "thinking",
+      text,
+      running: true,
+      expanded: false,
+      startedAt: Date.now(),
+    });
+  }
+
+  private finishThinking(): boolean {
+    for (let index = this.entries.length - 1; index >= 0; index -= 1) {
+      const entry = this.entries[index];
+      if (entry?.kind !== "thinking" || !entry.running) continue;
+      entry.running = false;
+      entry.elapsedMs = Math.max(0, Date.now() - entry.startedAt);
+      return true;
+    }
+    return false;
   }
 
   private finishTool(event: RuntimeEvent): void {

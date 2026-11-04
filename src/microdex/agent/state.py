@@ -5,7 +5,7 @@ microdex.runtime. Only checkpoint-safe conversation state crosses LangGraph
 nodes.
 """
 
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from microdex.context.agents_md import load_project_instructions
 
@@ -17,10 +17,22 @@ class ToolCallState(TypedDict):
 
 
 class HistoryMessage(TypedDict):
-    role: Literal["user", "assistant", "tool"]
+    """One checkpointed item.
+
+    `reasoning` is Codex `ResponseItem::Reasoning`, stored beside the
+    assistant message rather than inside its text. `summary` is the public
+    summary. `raw_content` is `ReasoningText` and is sent back.
+    `encrypted_content` is kept when a provider returns it. The chat request
+    folds summary and raw text onto the following assistant message.
+    """
+
+    role: Literal["user", "assistant", "tool", "reasoning"]
     content: str
     tool_call_id: str
     tool_calls: list[ToolCallState]
+    summary: NotRequired[str]
+    raw_content: NotRequired[str]
+    encrypted_content: NotRequired[str]
 
 
 class ToolResult(TypedDict):

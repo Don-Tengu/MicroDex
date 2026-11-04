@@ -5,10 +5,13 @@ export type ToolCall = {
 };
 
 export type HistoryMessage = {
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "reasoning";
   content: string;
   tool_call_id?: string;
   tool_calls?: ToolCall[];
+  summary?: string;
+  raw_content?: string;
+  encrypted_content?: string;
 };
 
 export type SavedSession = {
@@ -45,6 +48,7 @@ export type BridgeMessage =
 
 export type BridgeRequest =
   | { op: "list_sessions"; cwd?: string }
+  | { op: "delete_session"; thread_id: string; cwd?: string }
   | { op: "start_session"; cwd?: string; thread_id?: string }
   | { op: "submit"; text: string }
   | { op: "interrupt" }

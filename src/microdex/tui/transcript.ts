@@ -2,7 +2,7 @@ import type { HistoryMessage } from "./protocol.ts";
 import { BOLD, RESET, bandBg, diffGreen, diffRed, muted, text, textSecondary, warning } from "./theme.ts";
 
 /** Grok scrollback inset: two columns on each side, clear of the terminal edge. */
-const INSET = 2;
+export const INSET = 2;
 /** Space inside the user band, before the prompt marker. */
 const BAND_PAD = 2;
 const BULLET = "\u25c6 ";
@@ -12,6 +12,7 @@ const READ_TAIL_LINES = 3;
 const SEARCH_MATCH_LIMIT = 20;
 const OUTPUT_HEAD_LINES = 12;
 const OUTPUT_TAIL_LINES = 8;
+const THINKING_TAIL_LINES = 3;
 
 export type ToolEntry = {
   kind: "tool";
@@ -25,16 +26,27 @@ export type ToolEntry = {
   groupOpen: boolean;
 };
 
+export type ThinkingEntry = {
+  kind: "thinking";
+  text: string;
+  running: boolean;
+  expanded: boolean;
+  startedAt: number;
+  elapsedMs?: number;
+};
+
 export type TranscriptEntry =
   | { kind: "user"; text: string; expanded: boolean }
   | { kind: "assistant"; text: string }
   | { kind: "system"; text: string }
+  | ThinkingEntry
   | ToolEntry;
 
 export type HitTarget =
   | { kind: "user"; index: number }
   | { kind: "group"; index: number }
-  | { kind: "tool"; index: number };
+  | { kind: "tool"; index: number }
+  | { kind: "thinking"; index: number };
 
 export type TranscriptHit = {
   start: number;
@@ -53,6 +65,19 @@ export function historyToTranscript(history: HistoryMessage[]): TranscriptEntry[
   for (const message of history) {
     if (message.role === "user") {
       entries.push({ kind: "user", text: message.content, expanded: false });
+      continue;
+    }
+    if (message.role === "reasoning") {
+      const text = message.summary || "";
+      if (text) {
+        entries.push({
+          kind: "thinking",
+          text,
+          running: false,
+          expanded: false,
+          startedAt: 0,
+        });
+      }
       continue;
     }
     if (message.role === "assistant") {
@@ -108,6 +133,7 @@ export function layoutTranscript(entries: TranscriptEntry[], widthLimit: number,
       continue;
     }
     if (entry?.kind === "user") pushUser(lines, hits, entry, index, width);
+    else if (entry?.kind === "thinking") pushThinking(lines, hits, entry, index, width);
     else if (entry?.kind === "assistant") pushPlain(lines, entry.text, text, width);
     else if (entry?.kind === "system") pushPlain(lines, `· ${entry.text}`, warning, width);
     index += 1;
@@ -136,10 +162,54 @@ export function toggleTranscriptEntry(
     entry.groupOpen = !entry.groupOpen;
     return true;
   }
+  if (target.kind === "thinking") {
+    const entry = entries[target.index];
+    if (entry?.kind !== "thinking" || !entry.text) return false;
+    entry.expanded = !entry.expanded;
+    return true;
+  }
   const entry = entries[target.index];
   if (entry?.kind !== "tool" || !toolHasBody(entry)) return false;
   entry.expanded = !entry.expanded;
   return true;
+}
+
+function formatThought(ms: number): string {
+  const secs = ms / 1000;
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  const mins = Math.floor(secs / 60);
+  const remaining = secs - mins * 60;
+  return `${mins}m${remaining.toFixed(0)}s`;
+}
+
+function pushThinking(
+  lines: string[],
+  hits: TranscriptHit[],
+  entry: ThinkingEntry,
+  index: number,
+  width: number,
+): void {
+  const label = entry.running
+    ? "Thinking\u2026"
+    : entry.elapsedMs != null
+      ? `Thought for ${formatThought(entry.elapsedMs)}`
+      : "Thought";
+  const start = lines.length;
+  const column = textColumnWidth(width);
+  lines.push(`${contentIndent()}${clipAnsi(`${bullet()}${muted}${BOLD}${label}${RESET}`, column)}`);
+  const showBody = entry.text && (entry.expanded || entry.running);
+  if (showBody) {
+    const wrapped = wrapSegments(entry.text, Math.max(8, column - 2));
+    const visible =
+      entry.expanded || wrapped.length <= THINKING_TAIL_LINES
+        ? wrapped
+        : ["\u2026", ...wrapped.slice(-THINKING_TAIL_LINES)];
+    for (const part of visible) {
+      lines.push(`${contentIndent()}${clipAnsi(`  ${muted}${part}${RESET}`, column)}`);
+    }
+  }
+  hits.push({ start, end: lines.length, target: { kind: "thinking", index } });
+  lines.push("");
 }
 
 function toolEntry(

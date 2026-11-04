@@ -12,6 +12,7 @@ import {
   warning,
 } from "./theme.ts";
 import {
+  INSET,
   layoutTranscript,
   type HitTarget,
   type TranscriptEntry,
@@ -22,6 +23,8 @@ export type { HitTarget, TranscriptEntry };
 
 const REVERSE = "\x1b[7m";
 const HOME_MENU_ITEMS = ["Resume Session", "Changelog", "Quit"];
+/** Tip line plus the three-row composer pinned to the bottom of the home screen. */
+const HOME_FOOTER_ROWS = 4;
 const transcriptLayoutCache = new WeakMap<TranscriptEntry[], Map<string, { lines: string[]; hits: TranscriptHit[] }>>();
 
 type HomeMenuLayout = {
@@ -34,7 +37,7 @@ type HomeMenuLayout = {
 function homeMenuLayout(width: number, height: number): HomeMenuLayout {
   const cardWidth = Math.min(78, width - 4);
   const panelHeight = HOME_MENU_ITEMS.length + 5;
-  const start = Math.max(1, Math.floor((height - 7 - panelHeight) / 2));
+  const start = Math.max(1, Math.floor((height - HOME_FOOTER_ROWS - panelHeight) / 2));
   return {
     cardWidth,
     start,
@@ -102,12 +105,12 @@ export function renderHome(view: {
     put(lines, start + index, center(styled, cardWidth, view.width));
   });
 
-  put(lines, view.height - 6, fit(`  ${view.status || "Type a task and press Enter to start in this directory."}`, view.width));
-  put(lines, view.height - 5, fit(`  ${muted}${view.cwd}${RESET}`, view.width));
-  put(lines, view.height - 4, `+${"-".repeat(view.width - 2)}+`);
-  put(lines, view.height - 3, `| ${fit(`› ${view.draft}`, view.width - 4)} |`);
-  put(lines, view.height - 2, fit(`${muted}  ↑↓ menu  ·  Enter select/send  ·  Ctrl+Q quit${RESET}`, view.width));
-  put(lines, view.height - 1, fit(`${muted}  ${view.provider} / ${view.model}  ·  ${view.cwd}${RESET}`, view.width));
+  const tip = view.status
+    ? `${text}${view.status}${RESET}`
+    : `${muted}Type a task and press Enter to start in this directory.${RESET}`;
+  put(lines, view.height - HOME_FOOTER_ROWS, fit(tip, view.width));
+  const composer = composerFrame(view.width, view.draft, view.provider, view.model);
+  composer.forEach((line, index) => put(lines, view.height - 3 + index, line));
   return lines;
 }
 
@@ -169,7 +172,11 @@ export function renderResume(view: {
   }
 
   if (view.status) put(lines, view.height - 3, fit(`${warning}${view.status}${RESET}`, view.width));
-  put(lines, view.height - 2, fit(`${muted}↑↓/PgUp/PgDn navigate  ·  hover/click resume  ·  Esc back${RESET}`, view.width));
+  put(
+    lines,
+    view.height - 2,
+    fit(`${muted}↑↓/PgUp/PgDn navigate  ·  Enter resume  ·  d delete  ·  Esc back${RESET}`, view.width),
+  );
   return lines;
 }
 
@@ -192,7 +199,7 @@ export function renderChat(view: {
   const location = view.branch
     ? `${textSecondary}${view.branch}${RESET}  ${muted}${view.path}${RESET}`
     : `${muted}${view.path}${RESET}`;
-  put(lines, 0, fit(location, view.width));
+  put(lines, 0, fit(`${" ".repeat(INSET)}${location}`, view.width));
 
   const metrics = chatScrollMetrics(view.entries, view.width, view.height, view.scroll, view.cwd);
   const { transcriptTop, transcriptHeight, maxScroll } = metrics;
@@ -222,22 +229,8 @@ export function renderChat(view: {
   }
 
   if (view.status) put(lines, view.height - 6, fit(`${muted}${view.status}${RESET}`, view.width));
-  const frameWidth = Math.max(0, view.width - 2);
-  put(lines, view.height - 5, `${border}╭${"─".repeat(frameWidth)}╮${RESET}`);
-
-  const composerInnerWidth = Math.max(0, view.width - 4);
-  const providerModel = [view.provider, view.model].filter(Boolean).join(" · ");
-  const modelWidth = Math.min(width(providerModel), Math.max(0, composerInnerWidth - 10));
-  const promptWidth = Math.max(0, composerInnerWidth - modelWidth - (modelWidth > 0 ? 1 : 0));
-  const promptText = fitInput(view.draft, promptWidth);
-  const modelText = modelWidth > 0 ? fit(providerModel, modelWidth) : "";
-  const spacer = " ".repeat(Math.max(0, composerInnerWidth - width(promptText) - width(modelText)));
-  put(
-    lines,
-    view.height - 4,
-    `${border}│${RESET} ${text}${promptText}${RESET}${spacer}${muted}${modelText}${RESET} ${border}│${RESET}`,
-  );
-  put(lines, view.height - 3, `${border}╰${"─".repeat(frameWidth)}╯${RESET}`);
+  const composer = composerFrame(view.width, view.draft, view.provider, view.model);
+  composer.forEach((line, index) => put(lines, view.height - 5 + index, line));
   put(lines, view.height - 1, fit(`${muted}${view.busy ? "Enter steer" : "Enter send"}  ·  Ctrl+C interrupt  ·  Ctrl+Q quit${RESET}`, view.width));
   return lines;
 }
@@ -557,6 +550,22 @@ function fit(text: string, widthLimit: number): string {
     used += characterWidth;
   }
   return output + "…" + " ".repeat(Math.max(0, widthLimit - used - 1));
+}
+
+function composerFrame(widthLimit: number, draft: string, provider: string, model: string): string[] {
+  const frameWidth = Math.max(0, widthLimit - 2);
+  const composerInnerWidth = Math.max(0, widthLimit - 4);
+  const providerModel = [provider, model].filter(Boolean).join(" · ");
+  const modelWidth = Math.min(width(providerModel), Math.max(0, composerInnerWidth - 10));
+  const promptWidth = Math.max(0, composerInnerWidth - modelWidth - (modelWidth > 0 ? 1 : 0));
+  const promptText = fitInput(draft, promptWidth);
+  const modelText = modelWidth > 0 ? fit(providerModel, modelWidth) : "";
+  const spacer = " ".repeat(Math.max(0, composerInnerWidth - width(promptText) - width(modelText)));
+  return [
+    `${border}╭${"─".repeat(frameWidth)}╮${RESET}`,
+    `${border}│${RESET} ${text}${promptText}${RESET}${spacer}${muted}${modelText}${RESET} ${border}│${RESET}`,
+    `${border}╰${"─".repeat(frameWidth)}╯${RESET}`,
+  ];
 }
 
 function fitInput(draft: string, widthLimit: number): string {

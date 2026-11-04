@@ -16,7 +16,12 @@ from collections.abc import Mapping
 from openai import OpenAI
 from pydantic import BaseModel
 
-from microdex.events import Emit, agent_message_content_delta
+from microdex.events import (
+    Emit,
+    agent_message_content_delta,
+    reasoning_content_delta,
+    reasoning_raw_content_delta,
+)
 from microdex.oauth import resolve_api_key
 from microdex.schemas import ModelOutcome, Prompt, ToolCall
 
@@ -32,6 +37,10 @@ class ScriptedModelClient:
         if not self._script:
             raise RuntimeError("ScriptedModelClient ran out of outcomes")
         outcome = self._script.pop(0)
+        if outcome.summary:
+            emit(reasoning_content_delta(outcome.summary))
+        if outcome.raw_content:
+            emit(reasoning_raw_content_delta(outcome.raw_content))
         if outcome.text:
             emit(agent_message_content_delta(outcome.text))
         return outcome
@@ -43,17 +52,50 @@ class _ToolAcc(BaseModel):
     arguments: str = ""
 
 
+def delta_string(delta: object, name: str) -> str:
+    """Read one string field, including a Pydantic extra such as reasoning_content."""
+
+    value = getattr(delta, name, None)
+    if isinstance(value, str) and value:
+        return value
+    extra = getattr(delta, "model_extra", None)
+    if isinstance(extra, dict):
+        nested = extra.get(name)
+        if isinstance(nested, str) and nested:
+            return nested
+    return ""
+
+
 def fold_chat_delta(
     parts: list[str],
     tools: dict[int, _ToolAcc],
     delta: object,
+    reasoning: list[str] | None = None,
+    raw: list[str] | None = None,
+    encrypted: list[str] | None = None,
 ) -> str:
-    """Merge one chat-completions stream delta. Return the new text, if any."""
+    """Merge one chat-completions stream delta. Return the new answer text.
+
+    `reasoning_content` is the public summary Codex stores as
+    `Reasoning.summary`. It is not assistant text. A separate raw field is
+    kept only when a provider sends one. Chat completions from xAI do not.
+    """
 
     content = getattr(delta, "content", None)
     new_text = content if isinstance(content, str) else ""
     if new_text:
         parts.append(new_text)
+    thought = delta_string(delta, "reasoning_content")
+    if thought and reasoning is not None:
+        reasoning.append(thought)
+    # Do not treat `reasoning` as raw thought. Some gateways alias it to the
+    # same public summary already captured as `reasoning_content`.
+    private = delta_string(delta, "reasoning_text")
+    if private and raw is not None:
+        raw.append(private)
+    blob = delta_string(delta, "encrypted_content")
+    if blob and encrypted is not None:
+        encrypted.append(blob)
     for call in getattr(delta, "tool_calls", None) or []:
         acc = tools.setdefault(call.index, _ToolAcc())
         if call.id:
@@ -68,7 +110,14 @@ def fold_chat_delta(
     return new_text
 
 
-def finish_outcome(parts: list[str], tools: Mapping[int, _ToolAcc]) -> ModelOutcome:
+def finish_outcome(
+    parts: list[str],
+    tools: Mapping[int, _ToolAcc],
+    *,
+    summary: str = "",
+    raw_content: str = "",
+    encrypted_content: str = "",
+) -> ModelOutcome:
     """Parse accumulated tool-call argument strings into one outcome."""
 
     calls: list[ToolCall] = []
@@ -88,7 +137,13 @@ def finish_outcome(parts: list[str], tools: Mapping[int, _ToolAcc]) -> ModelOutc
         calls.append(
             ToolCall(id=acc.id or f"call-{index}", name=acc.name, arguments=arguments)
         )
-    return ModelOutcome(text="".join(parts), tool_calls=calls)
+    return ModelOutcome(
+        text="".join(parts),
+        tool_calls=calls,
+        summary=summary,
+        raw_content=raw_content,
+        encrypted_content=encrypted_content,
+    )
 
 
 class ModelClient:
@@ -138,13 +193,28 @@ class ModelClient:
             stream=True,
         )
         parts: list[str] = []
+        reasoning: list[str] = []
+        raw: list[str] = []
+        encrypted: list[str] = []
         tools: dict[int, _ToolAcc] = {}
         for chunk in stream:
             delta = chunk.choices[0].delta
-            new_text = fold_chat_delta(parts, tools, delta)
+            reasoning_at = len(reasoning)
+            raw_at = len(raw)
+            new_text = fold_chat_delta(parts, tools, delta, reasoning, raw, encrypted)
+            for thought in reasoning[reasoning_at:]:
+                emit(reasoning_content_delta(thought))
+            for private in raw[raw_at:]:
+                emit(reasoning_raw_content_delta(private))
             if new_text:
                 emit(agent_message_content_delta(new_text))
-        return finish_outcome(parts, tools)
+        return finish_outcome(
+            parts,
+            tools,
+            summary="".join(reasoning),
+            raw_content="".join(raw),
+            encrypted_content="".join(encrypted),
+        )
 
     def _resolve_api_key(self) -> str:
         if self.provider == "xai":

@@ -19,7 +19,13 @@ from microdex.agent.state import ToolCallState, ToolResult
 
 
 class StreamEvent(TypedDict):
-    kind: Literal["agent_message_content_delta", "tool_start", "tool_end"]
+    kind: Literal[
+        "agent_message_content_delta",
+        "reasoning_content_delta",
+        "reasoning_raw_content_delta",
+        "tool_start",
+        "tool_end",
+    ]
     text: str
     tool_name: str
     tool_call_id: str
@@ -33,6 +39,34 @@ Emit = Callable[[StreamEvent], None]
 def agent_message_content_delta(text: str) -> StreamEvent:
     return {
         "kind": "agent_message_content_delta",
+        "text": text,
+        "tool_name": "",
+        "tool_call_id": "",
+        "ok": True,
+    }
+
+
+def reasoning_content_delta(text: str) -> StreamEvent:
+    """Public reasoning summary. Codex: `ReasoningContentDelta`."""
+
+    return {
+        "kind": "reasoning_content_delta",
+        "text": text,
+        "tool_name": "",
+        "tool_call_id": "",
+        "ok": True,
+    }
+
+
+def reasoning_raw_content_delta(text: str) -> StreamEvent:
+    """Raw chain of thought. Codex: `ReasoningRawContentDelta`.
+
+    Clients hide this unless they opt in. It is still stored on the
+    reasoning item and sent back on the next request.
+    """
+
+    return {
+        "kind": "reasoning_raw_content_delta",
         "text": text,
         "tool_name": "",
         "tool_call_id": "",

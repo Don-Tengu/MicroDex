@@ -43,6 +43,8 @@ EventKind = Literal[
     "turn_started",
     "input_queued",
     "agent_message_content_delta",
+    "reasoning_content_delta",
+    "reasoning_raw_content_delta",
     "tool_start",
     "tool_end",
     "tool_approval_requested",

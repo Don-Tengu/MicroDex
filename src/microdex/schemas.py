@@ -20,12 +20,20 @@ class ModelOutcome(BaseModel):
 
     Codex does not keep this as one struct. `run_sampling_request` accumulates
     `ResponseItem`s, and `SamplingRequestResult` only records whether the turn
-    needs another sample. This object is the pair of those facts the graph
-    needs: the assistant text and the tool calls.
+    needs another sample. This object is those facts the graph needs: the
+    assistant text, the tool calls, and the reasoning item.
+
+    `summary` is Codex `Reasoning.summary`. `raw_content` is
+    `ReasoningText`. `encrypted_content` is the opaque continuity blob.
+    Chat completions usually fill only `summary`, from `reasoning_content`.
+    Reasoning does not make the turn continue; only tool calls do.
     """
 
     text: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list)
+    summary: str = ""
+    raw_content: str = ""
+    encrypted_content: str = ""
 
 
 class Prompt(BaseModel):

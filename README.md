@@ -119,6 +119,7 @@ Changelog, or Quit with the arrow keys. You can also hover over and click a menu
 item. Resume Session shows a full-width, one-line list of saved sessions whose
 checkpointed working directory matches the current directory; use the keyboard
 or hover/click a row to restore its transcript and continue that conversation.
+Press `d` to delete the selected session.
 Changelog shows the latest commits in the current Git repository. New Worktree
 is temporarily hidden from the TUI.
 

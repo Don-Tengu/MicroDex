@@ -80,6 +80,10 @@ def print_event(event: EventMsg) -> None:
     kind = event["kind"]
     if kind == "agent_message_content_delta":
         print(event["text"], end="", flush=True)
+    elif kind == "reasoning_content_delta":
+        # Summary only. Raw thought stays in history; Codex hides it unless
+        # show_raw_agent_reasoning is set.
+        print(event["text"], end="", file=sys.stderr, flush=True)
     elif kind == "tool_start":
         print(f"\n[tool] {event['tool_name']}", file=sys.stderr)
     elif kind == "tool_end":

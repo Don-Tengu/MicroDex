@@ -1,10 +1,11 @@
-"""Read resumable conversations from LangGraph checkpoint storage."""
+"""Read and remove resumable conversations in LangGraph checkpoint storage."""
 
 import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph.state import CompiledStateGraph
 
 
@@ -86,6 +87,25 @@ async def list_saved_sessions(
 
     sessions.sort(key=lambda session: session.updated_at, reverse=True)
     return sessions
+
+
+async def delete_saved_session(
+    graph: CompiledStateGraph,
+    saver: AsyncSqliteSaver,
+    thread_id: str,
+    cwd: Path,
+) -> None:
+    """Delete one conversation after checking that it belongs to cwd."""
+
+    if not thread_id.strip():
+        raise ValueError("thread_id is required")
+    snapshot = await load_saved_history(graph, thread_id)
+    saved_cwd = snapshot.get("cwd") or ""
+    if not isinstance(saved_cwd, str) or not saved_cwd:
+        raise ValueError("Session not found")
+    if Path(saved_cwd).expanduser().resolve() != cwd.expanduser().resolve():
+        raise ValueError("Session is not in this directory")
+    await saver.adelete_thread(thread_id)
 
 
 async def load_saved_history(
