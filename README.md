@@ -6,51 +6,46 @@ three-layer loop rather than only a sample/tools graph.
 
 ## The loop
 
-    CLI or another client
-      |
-      | TurnInput Submission
-      v
-    MicrodexThread + SessionIo
-      |
-      v
-    submission_loop                 session layer
-      |
-      v
-    RegularTask                     task layer
-      |
-      v
-    run_turn
-      |
-      v
-    LangGraph                       agent layer
-      sample -> tools -> drain input -> sample or END
+![One Microdex session](Arch.png)
 
 One MicrodexThread is one conversation, not one operating-system thread. It
 owns one Session. A Session runs one long-lived submission_loop and at most one
-RegularTask at a time. Over the life of a conversation it can run many tasks
+RegularTask at a time. `run_turn` is an `await` inside that task, not a second
+coroutine. Over the life of a conversation the session can run many tasks
 sequentially.
 
 Multiple conversations work concurrently as asyncio tasks. The read_file and
 rg calls from the same model response can run in parallel; state-changing
 tools form ordering barriers.
 
-The CLI can receive more input while a task runs. New text is steered into the
-active task before its next model request. Use `/interrupt` or Ctrl+C to cancel
-the task. `/exit` closes the session.
+A client can send more input while a task runs. That text goes to InputQueue
+and is merged before the next sample, or it starts another run_turn if the
+graph has already finished. Use `/interrupt` or Ctrl+C to cancel the task.
+`/exit` closes the session.
 
 ## What happens to a prompt
 
+![run_turn graph](TurnGraph.png)
+
 1. The client submits TurnInput to SessionIo.
-2. submission_loop starts a RegularTask when the Session is idle.
-3. RegularTask invokes run_turn.
-4. run_turn asks the model for the next response.
+2. submission_loop starts a RegularTask when `active_task` is `None`.
+3. RegularTask awaits run_turn on that same task.
+4. sample streams the model. A reasoning item is stored beside the assistant
+   message. The public summary is streamed to the client. The next chat
+   request folds the summary and raw reasoning text onto that assistant
+   message as `reasoning_content`.
 5. If the response contains tools, the complete batch executes. Each result is
-   written to history with its original call id.
-6. Input received while the task is active is merged before the next sample.
+   written to history with its original call id. `read_file` and `rg` may run
+   together. `apply_patch` and `exec_command` wait for approval first.
+6. Text that arrives while the task is active sits on InputQueue. `drain_input`
+   takes it after sample or after the tool batch. Text that arrives after the
+   graph has already reached END is taken by the `while pending` loop, which
+   starts another run_turn. Text that arrives as the task object itself is
+   finishing is taken when submission_loop reaps that task.
 7. A response with no tools and no pending input reaches END.
 8. The runtime emits turn_completed, turn_aborted, or error as EventMsg.
 
-The CLI consumes those events. It does not call LangGraph directly.
+Clients consume those events. They do not call LangGraph directly.
 
 ## Offline debug walkthrough
 
@@ -123,7 +118,9 @@ Press `d` to delete the selected session.
 Changelog shows the latest commits in the current Git repository. New Worktree
 is temporarily hidden from the TUI.
 
-In the TUI, Enter sends a message and also steers a running task. Ctrl+C
+In the TUI, a public reasoning summary appears as a thinking row. Raw reasoning
+stays in checkpoint history and is not printed. Enter sends a message and also
+steers a running task. Ctrl+C
 interrupts the active task. When a tool approval is requested, inspect the
 command or patch and press `y` to approve or `n`/Esc to deny. Ctrl+Q quits.
 Use PageUp/PageDown or the mouse wheel to scroll chat history. Fast touchpad
@@ -193,11 +190,12 @@ The matching source archive is also attached to each release.
       tools/                 read, rg, apply_patch, exec_command
       persistence/
         checkpointer.py      SQLite graph checkpoint contexts
-        session_index.py     resumable session listing and transcript loading
+        session_index.py     list, restore, and delete saved sessions
       tui/
         main.ts              TypeScript terminal UI entry point
         app.ts               screen state and event coordination
         render.ts            launcher, picker, transcript, and approval views
+        transcript.ts        transcript layout, thinking rows, and tool rows
         terminal.ts          raw terminal input and lifecycle
         bridge.ts            JSON-lines runtime client
       tui_bridge.py          Python adapter to MicrodexThread and SessionIo

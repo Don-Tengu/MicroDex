@@ -110,8 +110,8 @@ directly.
 - src/microdex/tools/: schemas, dispatch, path checks, and tool bodies.
 - src/microdex/persistence/checkpointer.py: synchronous and asynchronous SQLite
   checkpoint contexts.
-- src/microdex/persistence/session_index.py: resumable sessions and history
-  loaded from LangGraph checkpoints.
+- src/microdex/persistence/session_index.py: list, restore, and delete
+  resumable sessions from LangGraph checkpoints.
 - src/microdex/tui_bridge.py: JSON-lines adapter from the TypeScript UI to the
   existing session runtime.
 - src/microdex/tui/: TypeScript screens, terminal input/rendering, and the
@@ -160,7 +160,9 @@ Codex name for a different responsibility.
 The working core includes the submission queue, multi-session runtime,
 steering, cancellation, event stream, project instructions, SQLite
 checkpoints, xAI and OpenAI providers, per-call approval for mutating tools,
-and read/search/patch/shell tools.
+and read/search/patch/shell tools. Model reasoning is checkpointed as its own
+history item and replayed as `reasoning_content` on the next chat request.
+The TUI can delete a saved session that is not the active one.
 
 The following are later slices and must attach at the existing boundaries:
 

@@ -21,9 +21,10 @@ and model/tool execution in place.
   saved working directory exactly matches the current directory. The user can
   hover over or click a row, see its saved transcript, and continue the thread.
 - Changelog displays the latest repository commits.
-- Chat shows restored history, streamed assistant text, tool activity, a
-  composer, steering/interrupt state, and an approval overlay for shell and
-  patch tools.
+- Chat shows restored history, a thinking row for the public reasoning
+  summary, streamed assistant text, tool activity, a composer,
+  steering/interrupt state, and an approval overlay for shell and patch tools.
+  Raw reasoning is kept in history and is not drawn.
 
 ## File boundaries
 
@@ -36,10 +37,11 @@ The organization follows the small set of responsibilities visible in Codex's
 | `src/microdex/tui/main.ts` | Parse UI launch arguments and start the app | `codex-rs/cli/src/main.rs` entry to `codex_tui::run_main` |
 | `src/microdex/tui/app.ts` | Screen state, event dispatch, and UI transitions | `codex-rs/tui/src/app.rs` |
 | `src/microdex/tui/render.ts` | Launcher, resume picker, transcript, composer, approval view | `resume_picker.rs`, `chatwidget.rs`, `bottom_pane` |
+| `src/microdex/tui/transcript.ts` | Transcript layout, thinking rows, and tool rows | `chatwidget` history cells |
 | `src/microdex/tui/terminal.ts` | Raw key input and terminal lifecycle | `codex-rs/tui/src/tui.rs` and `custom_terminal/` |
 | `src/microdex/tui/bridge.ts` | JSON-lines client to the Python process | App-server client boundary |
 | `src/microdex/tui_bridge.py` | Translate UI operations into runtime calls and events | Thin CLI/client adapter |
-| `src/microdex/persistence/session_index.py` | Discover and restore checkpointed transcript data | `resume_picker` history query boundary |
+| `src/microdex/persistence/session_index.py` | List, restore, and delete checkpointed sessions | `resume_picker` history query boundary |
 
 The TUI never calls LangGraph to run a turn. Text, interrupt, and approval
 decisions travel through `MicrodexThread` and `SessionIo`. The bridge reads
