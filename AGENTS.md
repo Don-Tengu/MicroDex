@@ -106,7 +106,6 @@ directly.
 - src/microdex/agent/graph.py: inner LangGraph topology.
 - src/microdex/agent/nodes/: request, model outcome, and tool-batch nodes.
 - src/microdex/context/agents_md.py: project-instruction discovery.
-- src/microdex/debug_walkthrough.py: deterministic offline end-to-end trace.
 - src/microdex/tools/: schemas, dispatch, path checks, and tool bodies.
 - src/microdex/persistence/checkpointer.py: synchronous and asynchronous SQLite
   checkpoint contexts.

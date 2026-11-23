@@ -80,28 +80,6 @@ flowchart TD
 
 Clients consume those events. They do not call LangGraph directly.
 
-## Offline debug walkthrough
-
-Run the complete architecture without an API key or network request:
-
-    microdex debug-loop
-
-To stop after each architecture stage:
-
-    microdex debug-loop --pause
-
-The same entry point is also installed as:
-
-    microdex-debug --pause
-
-The walkthrough creates a temporary workspace and uses a gated scripted model.
-It demonstrates ThreadManager creation, Submission routing, submission_loop,
-RegularTask, steering through InputQueue, a parallel read/search batch,
-automatic approval by the scripted walkthrough for apply_patch and
-exec_command, model follow-up, turn completion, and the final checkpoint
-history. The temporary workspace is printed and removed at the end.
-Pass --workspace with an empty directory to keep the generated files.
-
 ## Run
 
 Microdex supports macOS and Linux with Python 3.11 or newer. The full-screen

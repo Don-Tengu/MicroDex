@@ -19,7 +19,6 @@ dev = ["pytest>=8", "build>=1"]
 
 [project.scripts]
 microdex = "microdex.cli:main"
-microdex-debug = "microdex.debug_walkthrough:main"
 
 [build-system]
 requires = ["setuptools>=77"]

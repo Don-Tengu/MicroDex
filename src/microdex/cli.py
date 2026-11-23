@@ -118,10 +118,6 @@ def print_event(event: EventMsg) -> None:
 def main(argv: list[str] | None = None) -> int:
     _load_dotenv(Path(".env"))
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if args_list[:1] in (["debug"], ["debug-loop"]):
-        from microdex.debug_walkthrough import main as debug_main
-
-        return debug_main(args_list[1:])
     if args_list[:1] == ["login"]:
         return _login()
     if args_list[:1] == ["logout"]:
