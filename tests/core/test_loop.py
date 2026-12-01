@@ -1,4 +1,4 @@
-"""One scripted turn: read, run, answer. Fails until the seams work together."""
+"""Verify graph routing and history across two scripted tool calls."""
 
 import pytest
 from microdex.agent.graph import build_turn_graph
@@ -10,7 +10,6 @@ pytestmark = pytest.mark.core
 
 
 def test_scripted_read_and_exec_then_stop(tmp_path):
-    (tmp_path / "hello.py").write_text("print(1)\n", encoding="utf-8")
     client = ScriptedModelClient(
         [
             ModelOutcome(
@@ -25,14 +24,18 @@ def test_scripted_read_and_exec_then_stop(tmp_path):
                     ToolCall(
                         id="exec-1",
                         name="exec_command",
-                            arguments={"cmd": "printf '1\\n'"},
+                        arguments={"cmd": "printf '1\\n'"},
                     )
                 ]
             ),
             ModelOutcome(text="fixed"),
         ]
     )
-    graph = build_turn_graph(client, request_approval=lambda call, turn_id: True)
+    def execute(call, turn_id):
+        outputs = {"read_file": "print(1)\n", "exec_command": "1\n"}
+        return {"ok": True, "output": outputs[call["name"]]}
+
+    graph = build_turn_graph(client, execute_tool=execute)
     final = graph.invoke(
         initial_state("fix this test", str(tmp_path)),
         config={"recursion_limit": 12},

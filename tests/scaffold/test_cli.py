@@ -21,6 +21,8 @@ def test_help_exits_cleanly():
 
 def test_exec_defaults_to_a_local_checkpoint_outside_git_repository(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MICRODEX_PROVIDER", raising=False)
+    monkeypatch.setenv("MICRODEX_OPENAI_AUTH_FILE", str(tmp_path / "openai.json"))
     args = parse_args(["exec", "fix this test"])
     assert args.prompt == "fix this test"
     assert args.checkpoint is None
@@ -125,6 +127,7 @@ def test_interactive_cli_routes_approval_through_its_single_input_loop(monkeypat
                         "text": "",
                         "tool_name": "exec_command",
                         "tool_call_id": "exec-1",
+                        "approval_id": "approval-a",
                         "tool_arguments": {"cmd": "printf ok"},
                         "cwd": "/tmp/project",
                         "ok": False,
@@ -133,8 +136,8 @@ def test_interactive_cli_routes_approval_through_its_single_input_loop(monkeypat
                 await asyncio.sleep(0)
             return "submission"
 
-        async def approve_tool(self, tool_call_id, approved):
-            self.approvals.append((tool_call_id, approved))
+        async def approve_tool(self, approval_id, turn_id, approved):
+            self.approvals.append((approval_id, turn_id, approved))
             return "approval-submission"
 
         async def interrupt(self):
@@ -155,7 +158,7 @@ def test_interactive_cli_routes_approval_through_its_single_input_loop(monkeypat
         return next(lines)
 
     assert asyncio.run(interactive_session(thread, read_line=read_line)) == 0
-    assert thread.approvals == [("exec-1", True)]
+    assert thread.approvals == [("approval-a", "turn-a", True)]
 
 
 def test_phase1_limits_are_positive_constants():

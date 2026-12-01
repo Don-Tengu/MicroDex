@@ -1,90 +1,12 @@
 # Microdex
 
 Microdex is a compact Codex-style coding-agent runtime implemented with
-Python, asyncio, and LangGraph. The repository now contains the actual
-three-layer loop rather than only a sample/tools graph.
-
-## The loop
-
-```mermaid
-flowchart TD
-  tui["Node TUI process<br/>keyboard and render"]
-  serve["coroutine serve<br/>readline blocks pool thread asyncio_0"]
-  subq["submissions<br/>asyncio.Queue, one per Session"]
-  sloop["coroutine submission_loop<br/>wait for recv_submission or active_task"]
-  rtask["coroutine RegularTask.run<br/>while pending"]
-  rturn["await run_turn<br/>same Task, not a new coroutine"]
-  worker["pool thread<br/>sample streams HTTP, tools run the batch"]
-  streamq["LangGraph AsyncQueue"]
-  evq["events<br/>asyncio.Queue, one per Session"]
-  fwd["coroutine _forward_events"]
-  iq["InputQueue<br/>deque plus Lock"]
-
-  tui -->|"stdin JSON"| serve
-  serve -->|"start_turn"| subq --> sloop
-  sloop -->|"active_task is None"| rtask
-  sloop -->|"task already running"| iq
-  rtask --> rturn --> worker
-  worker -->|"call_soon_threadsafe"| streamq -->|"wake astream"| rturn
-  rturn -->|"session.emit"| evq
-  sloop --> evq
-  worker -->|"approval via run_coroutine_threadsafe"| evq
-  evq --> fwd -->|"stdout JSON"| tui
-  iq -->|"drain_input, while pending, or reap"| rturn
-```
-
-One MicrodexThread is one conversation, not one operating-system thread. It
-owns one Session. A Session runs one long-lived submission_loop and at most one
-RegularTask at a time. `run_turn` is an `await` inside that task, not a second
-coroutine. Over the life of a conversation the session can run many tasks
-sequentially.
-
-Multiple conversations work concurrently as asyncio tasks. The read_file and
-rg calls from the same model response can run in parallel; state-changing
-tools form ordering barriers.
-
-A client can send more input while a task runs. That text goes to InputQueue
-and is merged before the next sample, or it starts another run_turn if the
-graph has already finished. Use `/interrupt` or Ctrl+C to cancel the task.
-`/exit` closes the session.
-
-## What happens to a prompt
-
-```mermaid
-flowchart TD
-  startNode([START]) --> sample["sample<br/>stream the model and store reasoning beside the assistant message"]
-  sample -->|"pending_calls is non-empty"| tools["tools<br/>permission policy and OS sandbox; read_file and rg may run together"]
-  sample -->|"pending_calls is empty"| drain["drain_input<br/>input_queue.drain"]
-  tools --> drain
-  drain -->|"needs_follow_up"| sample
-  drain -->|"otherwise"| endNode([END])
-```
-
-1. The client submits TurnInput to SessionIo.
-2. submission_loop starts a RegularTask when `active_task` is `None`.
-3. RegularTask awaits run_turn on that same task.
-4. sample streams the model. A reasoning item is stored beside the assistant
-   message. The public summary is streamed to the client. Chat Completions
-   replays the summary and raw text as `reasoning_content`; the OpenAI OAuth
-   Responses path replays the original output items, including encrypted
-   reasoning, without converting them to chat messages.
-5. If the response contains tools, the complete batch executes. Each result is
-   written to history with its original call id. `read_file` and `rg` may run
-   together. Every tool executes in an OS sandbox; calls requiring approval
-   wait for a matching per-invocation decision first.
-6. Text that arrives while the task is active sits on InputQueue. `drain_input`
-   takes it after sample or after the tool batch. Text that arrives after the
-   graph has already reached END is taken by the `while pending` loop, which
-   starts another run_turn. Text that arrives as the task object itself is
-   finishing is taken when submission_loop reaps that task.
-7. A response with no tools and no pending input reaches END.
-8. The runtime emits turn_completed, turn_aborted, or error as EventMsg.
-
-Clients consume those events. They do not call LangGraph directly.
+Python, asyncio, and LangGraph. It provides a terminal UI and a plain CLI for
+working with xAI or OpenAI models and sandboxed tools.
 
 ## Run
 
-Microdex requires Python 3.11 or newer. Tool execution currently requires
+Microdex requires Python 3.11 or newer. Starting a session currently requires
 macOS with `/usr/bin/sandbox-exec`; unsupported platforms or unavailable
 sandboxing fail closed instead of running tools with host permissions.
 The full-screen TypeScript TUI also requires Node.js 22.6 or newer.
@@ -105,11 +27,8 @@ For development, install the test and build tools too:
 
     python -m pip install -e ".[dev]"
 
-The existing CLI tests predate automatic OpenAI provider selection. Before
-running them, isolate `MICRODEX_OPENAI_AUTH_FILE` and `MICRODEX_PROVIDER`:
-`tests/scaffold/test_cli.py` assumes xAI is always the default, and the logout
-case in `tests/scaffold/test_oauth.py` must explicitly select `--provider xai`
-to avoid removing a real saved OpenAI login. Those tests are not updated here.
+Run the checks with `python -m pytest -q`. The native tool integration tests
+run on macOS. Install ripgrep (`rg`) on PATH for the search tool.
 
 To use your ChatGPT account, sign in once and start Microdex:
 
@@ -231,7 +150,7 @@ input. The TUI bridge declares its approval capability explicitly even though
 its own stdin is a pipe.
 
 Sensitive credential paths, including the actual authentication file selected
-by `MICRODEX_AUTH_FILE`, are denied to tools. Explicit deny-read roots remain
+by `MICRODEX_AUTH_FILE` and `MICRODEX_OPENAI_AUTH_FILE`, are denied to tools. Explicit deny-read roots remain
 in force after approval. Runtime installations, interpreter dependencies,
 trusted configuration, and the actual checkpoint database and sidecars cannot
 be modified by tools. Child environments use an allowlist instead of inheriting
@@ -302,6 +221,8 @@ The matching source archive is also attached to each release.
         nodes/               model and tool-batch steps
       context/
         agents_md.py         layered project instructions
+      openai_oauth.py        ChatGPT subscription login and token refresh
+      responses.py           OpenAI OAuth Responses streaming and history replay
       permissions.py         immutable session permissions and per-call grants
       sandboxing/            macOS Seatbelt policy compilation
       tools/                 registry, orchestrator, worker, and tool bodies

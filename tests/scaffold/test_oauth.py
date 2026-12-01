@@ -107,6 +107,6 @@ def test_env_key_wins_and_logout_removes_the_file(tmp_path, monkeypatch):
 
     from microdex.cli import main
 
-    assert main(["logout"]) == 0
+    assert main(["logout", "--provider", "xai"]) == 0
     assert not path.exists()
-    assert main(["logout"]) == 0
+    assert main(["logout", "--provider", "xai"]) == 0

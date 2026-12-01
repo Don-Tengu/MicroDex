@@ -1,14 +1,23 @@
 import asyncio
 import io
+import sys
 
 import pytest
 
 from microdex.client import ScriptedModelClient
 from microdex.cli import submit_and_render
+from microdex.permissions import PermissionConfig
 from microdex.runtime.thread_manager import ThreadManager
 from microdex.schemas import ModelOutcome, ToolCall
 
-pytestmark = pytest.mark.core
+pytestmark = [pytest.mark.core, pytest.mark.skipif(sys.platform != "darwin", reason="requires Seatbelt")]
+
+
+def _approval_manager(client, *, interactive=True):
+    return ThreadManager(
+        client, permission_config=PermissionConfig(approval_policy="untrusted"),
+        can_prompt_approval=interactive,
+    )
 
 PATCH = """*** Begin Patch
 *** Add File: created.txt
@@ -49,7 +58,7 @@ def test_mutating_tool_waits_for_approval_and_denial_is_recoverable(tmp_path):
                 return super().complete(prompt, emit)
 
         client = RecordingClient()
-        manager = ThreadManager(client)
+        manager = _approval_manager(client)
         thread = await manager.create_thread(tmp_path, thread_id="approval-deny")
         try:
             submission_id = await thread.start_turn("create a file")
@@ -58,7 +67,7 @@ def test_mutating_tool_waits_for_approval_and_denial_is_recoverable(tmp_path):
             assert request["tool_arguments"] == {"patch": PATCH}
             assert not (tmp_path / "created.txt").exists()
 
-            await thread.approve_tool(request["tool_call_id"], False)
+            await thread.approve_tool(request["approval_id"], request["turn_id"], False)
             while True:
                 event = await asyncio.wait_for(thread.next_event(), timeout=3)
                 if (
@@ -96,12 +105,12 @@ def test_approved_patch_executes(tmp_path):
                 ModelOutcome(text="created"),
             ]
         )
-        manager = ThreadManager(client)
+        manager = _approval_manager(client)
         thread = await manager.create_thread(tmp_path, thread_id="approval-allow")
         try:
             submission_id = await thread.start_turn("create a file")
             request = await _next_event(thread, "tool_approval_requested")
-            await thread.approve_tool(request["tool_call_id"], True)
+            await thread.approve_tool(request["approval_id"], request["turn_id"], True)
             while True:
                 event = await asyncio.wait_for(thread.next_event(), timeout=3)
                 if (
@@ -131,7 +140,7 @@ def test_approval_during_interrupt_fails_closed(tmp_path):
                 )
             ]
         )
-        manager = ThreadManager(client)
+        manager = _approval_manager(client)
         thread = await manager.create_thread(tmp_path, thread_id="approval-interrupt")
         try:
             submission_id = await thread.start_turn("run a command")
@@ -166,7 +175,7 @@ def test_shutdown_during_approval_fails_closed(tmp_path):
                 )
             ]
         )
-        manager = ThreadManager(client)
+        manager = _approval_manager(client)
         thread = await manager.create_thread(tmp_path, thread_id="approval-shutdown")
         await thread.start_turn("run a command")
         await _next_event(thread, "tool_approval_requested")
@@ -194,7 +203,7 @@ def test_read_tool_does_not_request_approval(tmp_path):
                 ModelOutcome(text="read it"),
             ]
         )
-        manager = ThreadManager(client)
+        manager = _approval_manager(client)
         thread = await manager.create_thread(tmp_path, thread_id="approval-read")
         try:
             submission_id = await thread.start_turn("read it")
@@ -230,7 +239,7 @@ def test_one_shot_cli_denies_approval_without_tty(tmp_path, monkeypatch):
                 ModelOutcome(text="The patch was declined."),
             ]
         )
-        manager = ThreadManager(client)
+        manager = _approval_manager(client, interactive=False)
         thread = await manager.create_thread(tmp_path, thread_id="approval-no-tty")
         monkeypatch.setattr("sys.stdin", io.StringIO(""))
         try:
