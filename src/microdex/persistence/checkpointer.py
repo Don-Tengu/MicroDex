@@ -16,6 +16,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 def open_checkpointer(path: Path) -> Iterator[SqliteSaver]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with SqliteSaver.from_conn_string(str(path)) as saver:
+        saver.microdex_checkpoint_path = path.expanduser().resolve()
         yield saver
 
 
@@ -25,4 +26,5 @@ async def open_async_checkpointer(path: Path) -> AsyncIterator[AsyncSqliteSaver]
 
     path.parent.mkdir(parents=True, exist_ok=True)
     async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
+        saver.microdex_checkpoint_path = path.expanduser().resolve()
         yield saver

@@ -1,4 +1,4 @@
-"""Path validation shared by workspace tools."""
+"""Path resolution; effective filesystem authorization belongs to the sandbox."""
 
 from pathlib import Path
 
@@ -14,8 +14,4 @@ def resolve_workspace_path(cwd: str, value: str, *, default: str = ".") -> Path:
     root = workspace_root(cwd)
     raw = Path(value or default).expanduser()
     candidate = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError as exc:
-        raise ValueError(f"path escapes working directory: {value}") from exc
     return candidate

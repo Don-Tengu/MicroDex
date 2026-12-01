@@ -26,7 +26,8 @@ class Shutdown:
 
 @dataclass(frozen=True, slots=True)
 class ToolApprovalDecision:
-    tool_call_id: str
+    approval_id: str
+    turn_id: str
     approved: bool
 
 
@@ -48,6 +49,7 @@ EventKind = Literal[
     "tool_start",
     "tool_end",
     "tool_approval_requested",
+    "tool_approval_resolved",
     "turn_completed",
     "turn_aborted",
     "error",
@@ -68,6 +70,8 @@ class EventMsg(TypedDict):
     reason: NotRequired[str]
     tool_arguments: NotRequired[dict[str, Any]]
     cwd: NotRequired[str]
+    approval_id: NotRequired[str]
+    requested_permissions: NotRequired[dict[str, Any]]
 
 
 def event_msg(
@@ -83,6 +87,8 @@ def event_msg(
     reason: str = "",
     tool_arguments: dict[str, Any] | None = None,
     cwd: str = "",
+    approval_id: str = "",
+    requested_permissions: dict[str, Any] | None = None,
 ) -> EventMsg:
     event: EventMsg = {
         "kind": kind,
@@ -100,4 +106,8 @@ def event_msg(
         event["tool_arguments"] = tool_arguments
     if cwd:
         event["cwd"] = cwd
+    if approval_id:
+        event["approval_id"] = approval_id
+    if requested_permissions is not None:
+        event["requested_permissions"] = requested_permissions
     return event

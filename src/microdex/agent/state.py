@@ -24,6 +24,8 @@ class HistoryMessage(TypedDict):
     summary. `raw_content` is `ReasoningText` and is sent back.
     `encrypted_content` is kept when a provider returns it. The chat request
     folds summary and raw text onto the following assistant message.
+    Responses stores complete output on that assistant as `response_items`,
+    preserving encrypted reasoning and each original item for exact replay.
     """
 
     role: Literal["user", "assistant", "tool", "reasoning"]
@@ -33,6 +35,7 @@ class HistoryMessage(TypedDict):
     summary: NotRequired[str]
     raw_content: NotRequired[str]
     encrypted_content: NotRequired[str]
+    response_items: NotRequired[list[dict]]
 
 
 class ToolResult(TypedDict):
@@ -50,6 +53,7 @@ class TurnState(TypedDict):
     turn_id: str
     cwd: str
     instructions: str
+    permission_summary: str
     history: Annotated[list[HistoryMessage], append_list]
     pending_calls: list[ToolCallState]
     needs_follow_up: bool
@@ -71,12 +75,14 @@ def initial_state(
     *,
     turn_id: str = "",
     instructions: str | None = None,
+    permission_summary: str = "",
 ) -> TurnState:
     return initial_state_for_inputs(
         [user_text],
         cwd,
         turn_id=turn_id,
         instructions=instructions,
+        permission_summary=permission_summary,
     )
 
 
@@ -86,6 +92,7 @@ def initial_state_for_inputs(
     *,
     turn_id: str = "",
     instructions: str | None = None,
+    permission_summary: str = "",
 ) -> TurnState:
     """Build one graph input; a reused checkpoint appends these messages."""
 
@@ -96,6 +103,7 @@ def initial_state_for_inputs(
         "turn_id": turn_id,
         "cwd": cwd,
         "instructions": stable_instructions,
+        "permission_summary": permission_summary,
         "history": [user_message(text) for text in user_inputs],
         "pending_calls": [],
         "needs_follow_up": False,

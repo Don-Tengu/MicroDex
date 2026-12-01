@@ -5,6 +5,7 @@ import json
 from microdex.agent.state import HistoryMessage, ToolCallState, TurnState
 from microdex.events import Emit
 from microdex.schemas import ModelOutcome, Prompt
+from microdex.responses import build_responses_input
 from microdex.tools.registry import tool_specs
 
 BASE_INSTRUCTIONS = """You are Microdex, a coding agent working in the user's repository.
@@ -14,12 +15,15 @@ Tool failures are observations: read the result, adjust, and continue."""
 
 
 def build_prompt(state: TurnState) -> Prompt:
-    """Translate checkpoint history into one chat-completions request."""
+    """Translate checkpoint history into provider-specific request payloads."""
 
     instructions = BASE_INSTRUCTIONS
     project = state.get("instructions", "").strip()
     if project:
         instructions = f"{instructions}\n\nProject instructions:\n{project}"
+    permissions = state.get("permission_summary", "").strip()
+    if permissions:
+        instructions = f"{instructions}\n\nRuntime permissions:\n{permissions}"
 
     messages: list[dict] = [{"role": "system", "content": instructions}]
     pending_reasoning: list[str] = []
@@ -70,7 +74,55 @@ def build_prompt(state: TurnState) -> Prompt:
             pending_reasoning = []
             messages.append({"role": "user", "content": item["content"]})
 
-    return Prompt(messages=messages, tools=tool_specs())
+    return Prompt(
+        messages=complete_interrupted_calls(messages),
+        tools=tool_specs(),
+        instructions=instructions,
+        responses_input=build_responses_input(state["history"]),
+    )
+
+
+def complete_interrupted_calls(messages: list[dict]) -> list[dict]:
+    """Make interrupted checkpoint batches replayable without rerunning tools.
+
+    A sample can be checkpointed before its batch returns. If that turn is
+    cancelled, the next user item must follow results for every pending call.
+    These observations describe unknown outcomes rather than claiming that
+    previously started operations had no side effects.
+    """
+
+    output: list[dict] = []
+    pending: list[str] = []
+
+    def finish_pending() -> None:
+        for call_id in pending:
+            output.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": (
+                        "tool_result_unavailable: the previous execution was "
+                        "interrupted or its batch result was not recorded. "
+                        "Side effects may already have occurred. Inspect current "
+                        "state before retrying; no automatic retry was performed."
+                    ),
+                }
+            )
+        pending.clear()
+
+    for message in messages:
+        if message["role"] == "tool":
+            call_id = message["tool_call_id"]
+            if call_id in pending:
+                pending.remove(call_id)
+            output.append(message)
+            continue
+        finish_pending()
+        output.append(message)
+        if message["role"] == "assistant":
+            pending.extend(call["id"] for call in message.get("tool_calls", []))
+    finish_pending()
+    return output
 
 
 def reasoning_replay_text(item: HistoryMessage) -> str:
@@ -101,7 +153,10 @@ def record_model_outcome(state: TurnState, outcome: ModelOutcome) -> dict:
     reasoning = reasoning_message(outcome)
     if reasoning is not None:
         history.append(reasoning)
-    history.append(assistant_message(outcome.text, calls))
+    assistant = assistant_message(outcome.text, calls)
+    if outcome.response_items:
+        assistant["response_items"] = outcome.response_items
+    history.append(assistant)
     return {
         "history": history,
         "pending_calls": calls,

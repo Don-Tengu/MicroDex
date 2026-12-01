@@ -15,6 +15,7 @@ from importlib.metadata import PackageNotFoundError, version
 from microdex.agent.graph import build_turn_graph
 from microdex.client import ModelClient
 from microdex.persistence.checkpointer import open_async_checkpointer
+from microdex.permissions import PermissionConfig
 from microdex.persistence.session_index import (
     delete_saved_session,
     list_saved_sessions,
@@ -31,6 +32,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--provider", choices=("xai", "openai"), required=True)
     parser.add_argument("--model", default=None)
+    parser.add_argument("--sandbox", choices=("workspace-write", "read-only"), default="workspace-write")
+    parser.add_argument("--ask-for-approval", choices=("on-request", "untrusted", "never"), default="on-request")
+    parser.add_argument("--writable-root", type=Path, action="append", default=[])
+    parser.add_argument("--deny-read", type=Path, action="append", default=[])
+    parser.add_argument("--network", choices=("restricted", "enabled"), default="restricted")
     return parser.parse_args(argv)
 
 
@@ -51,7 +57,19 @@ async def serve(args: argparse.Namespace) -> int:
         # This graph is used only for checkpoint reads. Live sessions are always
         # created by ThreadManager and all user operations still enter SessionIo.
         history_graph = build_turn_graph(model_client, checkpointer=saver)
-        manager = ThreadManager(model_client, checkpointer=saver)
+        manager = ThreadManager(
+            model_client,
+            checkpointer=saver,
+            permission_config=PermissionConfig(
+                sandbox=args.sandbox,
+                approval_policy=args.ask_for_approval,
+                writable_roots=tuple(args.writable_root),
+                deny_read=tuple(args.deny_read),
+                network_access=args.network == "enabled",
+            ),
+            can_prompt_approval=True,
+            protected_paths=(checkpoint,),
+        )
         active_thread: MicrodexThread | None = None
         event_tasks: set[asyncio.Task[None]] = set()
 
@@ -135,10 +153,16 @@ async def serve(args: argparse.Namespace) -> int:
                     elif op == "approval_decision":
                         if active_thread is None:
                             raise RuntimeError("There is no active session")
-                        await active_thread.approve_tool(
-                            str(request.get("tool_call_id") or ""),
-                            bool(request.get("approved")),
-                        )
+                        approval_id = request.get("approval_id")
+                        turn_id = request.get("turn_id")
+                        approved = request.get("approved")
+                        if (
+                            not isinstance(approval_id, str) or not approval_id
+                            or not isinstance(turn_id, str) or not turn_id
+                            or not isinstance(approved, bool)
+                        ):
+                            raise ValueError("approval_decision requires approval_id, turn_id and a boolean approved")
+                        await active_thread.approve_tool(approval_id, turn_id, approved)
                     elif op == "create_worktree":
                         name = str(request.get("name") or "task")
                         worktree_cwd, branch = _create_worktree(cwd, name)
@@ -243,6 +267,9 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(serve(args))
     except KeyboardInterrupt:
         return 130
+    except (OSError, RuntimeError, ValueError) as exc:
+        _write({"type": "bridge_error", "message": str(exc)})
+        return 2
 
 
 if __name__ == "__main__":

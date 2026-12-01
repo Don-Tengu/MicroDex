@@ -24,6 +24,7 @@ class RegularTask:
         self.session = session
         self.submission = submission
         self.turn_id = uuid.uuid4().hex
+        self.execution = session.begin_execution(self.turn_id)
 
     async def run(self) -> None:
         try:
@@ -42,6 +43,7 @@ class RegularTask:
                     cwd=str(self.session.cwd),
                     turn_id=self.turn_id,
                     instructions=self.session.instructions,
+                    permission_summary=self.session.permissions.summary(),
                 )
                 result = await run_turn(
                     self.session.graph,
@@ -97,8 +99,12 @@ class RegularTask:
                         reason="error",
                     )
                 )
+        finally:
+            await self.session.finish_execution(self.execution)
 
     async def _forward_graph_event(self, graph_event: StreamEvent) -> None:
+        if self.execution.cancelled:
+            return
         arguments = graph_event.get("tool_arguments")
         await self.session.emit(
             event_msg(

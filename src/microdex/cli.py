@@ -12,9 +12,11 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from microdex import openai_oauth
 from microdex.client import ModelClient
 from microdex.oauth import OAuthError, auth_path, delete_auth, login
 from microdex.persistence.checkpointer import open_async_checkpointer
+from microdex.permissions import PermissionConfig
 from microdex.runtime.protocol import EventMsg
 from microdex.runtime.thread import MicrodexThread
 from microdex.runtime.thread_manager import ThreadManager
@@ -35,7 +37,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     _add_runtime_arguments(exec_parser, suppress_defaults=True)
     exec_parser.add_argument("prompt", help="Task prompt")
-    return parser.parse_args(argv)
+    for command in ("login", "logout"):
+        auth_parser = commands.add_parser(
+            command,
+            help="Sign in with a subscription" if command == "login" else "Remove a saved login",
+        )
+        auth_parser.add_argument(
+            "--provider",
+            choices=("xai", "openai"),
+            default=argparse.SUPPRESS,
+            help="Login provider: xAI/SuperGrok or OpenAI/ChatGPT",
+        )
+    args = parser.parse_args(argv)
+    if args.provider not in {"xai", "openai"}:
+        parser.error("MICRODEX_PROVIDER must be 'xai' or 'openai'")
+    return args
+
+
+def _default_provider() -> str:
+    """Prefer an explicit environment setting, then the saved ChatGPT login."""
+
+    return os.environ.get("MICRODEX_PROVIDER") or (
+        "openai" if openai_oauth.has_login() else "xai"
+    )
 
 
 def _add_runtime_arguments(
@@ -71,8 +95,33 @@ def _add_runtime_arguments(
     parser.add_argument(
         "--provider",
         choices=("xai", "openai"),
-        default=argparse.SUPPRESS if suppress_defaults else "xai",
-        help="Model provider (default: xai)",
+        default=argparse.SUPPRESS if suppress_defaults else _default_provider(),
+        help="Model provider (default: saved OpenAI login, otherwise xai; MICRODEX_PROVIDER overrides)",
+    )
+    parser.add_argument(
+        "--sandbox", choices=("workspace-write", "read-only"),
+        default=argparse.SUPPRESS if suppress_defaults else "workspace-write",
+        help="OS filesystem policy for tools (macOS only)",
+    )
+    parser.add_argument(
+        "--ask-for-approval", choices=("on-request", "untrusted", "never"),
+        default=argparse.SUPPRESS if suppress_defaults else "on-request",
+        help="When to ask for tool approval (default: on-request)",
+    )
+    parser.add_argument(
+        "--writable-root", action="append", type=Path,
+        default=argparse.SUPPRESS if suppress_defaults else [],
+        help="Additional base writable directory; may be repeated",
+    )
+    parser.add_argument(
+        "--deny-read", action="append", type=Path,
+        default=argparse.SUPPRESS if suppress_defaults else [],
+        help="Additional sensitive path denied to tools; may be repeated",
+    )
+    parser.add_argument(
+        "--network", choices=("restricted", "enabled"),
+        default=argparse.SUPPRESS if suppress_defaults else "restricted",
+        help="Base IP network access for tools (default: restricted)",
     )
 
 
@@ -92,11 +141,14 @@ def print_event(event: EventMsg) -> None:
     elif kind == "tool_approval_requested":
         print(
             f"\n[approval required] {event['tool_name']} "
-            f"call_id={event['tool_call_id']}",
+            f"approval_id={event.get('approval_id', '')}",
             file=sys.stderr,
         )
         if event.get("cwd"):
             print(f"  cwd: {event['cwd']}", file=sys.stderr)
+        if event.get("reason"):
+            print(f"  reason: {event['reason']}", file=sys.stderr)
+        _print_permission_delta(event.get("requested_permissions", {}))
         arguments = event.get("tool_arguments", {})
         if event["tool_name"] == "exec_command":
             print(f"  command: {arguments.get('cmd', '')}", file=sys.stderr)
@@ -118,12 +170,11 @@ def print_event(event: EventMsg) -> None:
 def main(argv: list[str] | None = None) -> int:
     _load_dotenv(Path(".env"))
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if args_list[:1] == ["login"]:
-        return _login()
-    if args_list[:1] == ["logout"]:
-        return _logout()
-
     args = parse_args(args_list)
+    if args.command == "login":
+        return _login(args.provider)
+    if args.command == "logout":
+        return _logout(args.provider)
     cwd = args.cwd.expanduser().resolve()
     if not cwd.is_dir():
         print(f"Working directory not found: {cwd}", file=sys.stderr)
@@ -143,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\n[interrupted]", file=sys.stderr)
         return 130
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Could not start Microdex: {exc}", file=sys.stderr)
+        return 2
 
 
 def _launch_tui(args: argparse.Namespace, cwd: Path) -> int:
@@ -195,7 +249,13 @@ def _launch_tui(args: argparse.Namespace, cwd: Path) -> int:
     ]
     if args.model:
         command.extend(["--model", args.model])
+    command.extend(_permission_arguments(args))
     environment = os.environ.copy()
+    for name in ("MICRODEX_AUTH_FILE", "MICRODEX_OPENAI_AUTH_FILE"):
+        if environment.get(name):
+            # The bridge starts in the selected project, not necessarily the
+            # directory where this CLI resolved a credential override.
+            environment[name] = str(Path(environment[name]).expanduser().resolve())
     environment["MICRODEX_BRIDGE_PYTHON"] = sys.executable
     try:
         return subprocess.call(command, cwd=Path.cwd(), env=environment)
@@ -226,7 +286,13 @@ async def _run(args: argparse.Namespace, cwd: Path) -> int:
     thread_id = args.thread or uuid.uuid4().hex
     model_client = ModelClient(model=args.model, provider=args.provider)
     async with open_async_checkpointer(args.checkpoint) as saver:
-        manager = ThreadManager(model_client, checkpointer=saver)
+        manager = ThreadManager(
+            model_client,
+            checkpointer=saver,
+            permission_config=_permission_config(args),
+            can_prompt_approval=sys.stdin.isatty(),
+            protected_paths=(args.checkpoint.expanduser().resolve(),),
+        )
         thread = await manager.create_thread(cwd, thread_id=thread_id)
         try:
             if args.prompt is not None:
@@ -262,11 +328,11 @@ async def _answer_one_shot_approval(thread: MicrodexThread, event: EventMsg) -> 
             "[tool approval denied: an interactive terminal is required]",
             file=sys.stderr,
         )
-        await thread.approve_tool(event["tool_call_id"], False)
+        await thread.approve_tool(event["approval_id"], event["turn_id"], False)
         return
     answer = await asyncio.to_thread(input, "Approve this tool call? [y/N] ")
     approved = answer.strip().lower() in {"y", "yes"}
-    await thread.approve_tool(event["tool_call_id"], approved)
+    await thread.approve_tool(event["approval_id"], event["turn_id"], approved)
     if not approved:
         print("[tool call denied]", file=sys.stderr)
 
@@ -316,14 +382,14 @@ async def interactive_session(
                 await thread.interrupt()
                 continue
             if pending_approvals and text.lower() in {"/approve", "yes", "y"}:
-                call_id = next(iter(pending_approvals))
-                pending_approvals.pop(call_id)
-                await thread.approve_tool(call_id, True)
+                approval_id = next(iter(pending_approvals))
+                request = pending_approvals.pop(approval_id)
+                await thread.approve_tool(approval_id, request["turn_id"], True)
                 continue
             if pending_approvals and text.lower() in {"/deny", "no", "n"}:
-                call_id = next(iter(pending_approvals))
-                pending_approvals.pop(call_id)
-                await thread.approve_tool(call_id, False)
+                approval_id = next(iter(pending_approvals))
+                request = pending_approvals.pop(approval_id)
+                await thread.approve_tool(approval_id, request["turn_id"], False)
                 continue
             await thread.start_turn(text)
     finally:
@@ -368,26 +434,62 @@ async def _render_interactive_events(
     while True:
         event = await thread.next_event()
         if event["kind"] == "tool_approval_requested":
-            call_id = event["tool_call_id"]
+            approval_id = event["approval_id"]
             if not sys.stdin.isatty():
                 print(
                     "[tool approval denied: an interactive terminal is required]",
                     file=sys.stderr,
                 )
-                await thread.approve_tool(call_id, False)
+                await thread.approve_tool(approval_id, event["turn_id"], False)
             else:
-                pending_approvals[call_id] = event
-        elif event["kind"] in {"tool_start", "tool_end"}:
-            pending_approvals.pop(event["tool_call_id"], None)
+                pending_approvals[approval_id] = event
+        elif event["kind"] == "tool_approval_resolved":
+            pending_approvals.pop(event.get("approval_id", ""), None)
         elif event["kind"] in {"turn_completed", "turn_aborted"}:
-            for call_id, request in list(pending_approvals.items()):
+            for approval_id, request in list(pending_approvals.items()):
                 if request["turn_id"] == event["turn_id"]:
-                    pending_approvals.pop(call_id, None)
+                    pending_approvals.pop(approval_id, None)
         print_event(event)
         if event["kind"] == "tool_approval_requested" and sys.stdin.isatty():
             print("Type /approve or /deny at the prompt.", file=sys.stderr)
         if event["kind"] == "session_closed":
+            pending_approvals.clear()
             return
+
+
+def _permission_config(args: argparse.Namespace) -> PermissionConfig:
+    return PermissionConfig(
+        sandbox=getattr(args, "sandbox", "workspace-write"),
+        approval_policy=getattr(args, "ask_for_approval", "on-request"),
+        writable_roots=tuple(getattr(args, "writable_root", [])),
+        deny_read=tuple(getattr(args, "deny_read", [])),
+        network_access=getattr(args, "network", "restricted") == "enabled",
+    )
+
+
+def _permission_arguments(args: argparse.Namespace) -> list[str]:
+    values = [
+        "--sandbox", args.sandbox,
+        "--ask-for-approval", args.ask_for_approval,
+        "--network", args.network,
+    ]
+    for path in args.writable_root:
+        values.extend(["--writable-root", str(path)])
+    for path in args.deny_read:
+        values.extend(["--deny-read", str(path)])
+    return values
+
+
+def _print_permission_delta(permissions: dict) -> None:
+    for grant in permissions.get("write_paths", []):
+        if isinstance(grant, dict):
+            scope = "directory subtree" if grant.get("recursive") else "single path"
+            print(f"  additional write ({scope}): {grant.get('path', '')}", file=sys.stderr)
+    if permissions.get("network_access"):
+        print(
+            "  additional network: outbound IP access for this invocation and its children",
+            file=sys.stderr,
+        )
 
 
 def run_session(
@@ -426,19 +528,37 @@ def run_session(
             print(f"\n[error] {exc}", file=sys.stderr)
 
 
-def _login() -> int:
+def _login(provider: str = "xai") -> int:
     try:
-        path = login()
-    except OAuthError as exc:
+        path = openai_oauth.login() if provider == "openai" else login()
+    except KeyboardInterrupt:
+        print("\n[login cancelled]", file=sys.stderr)
+        return 130
+    except (OAuthError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    print(f"Signed in. Saved {path}", file=sys.stderr)
+    name = "OpenAI / ChatGPT" if provider == "openai" else "xAI / SuperGrok"
+    print(f"Signed in to {name}. Saved {path}", file=sys.stderr)
+    command = "microdex" if _default_provider() == provider else f"microdex --provider {provider}"
+    print(f"Start Microdex with: {command}", file=sys.stderr)
+    if provider == "openai" and os.environ.get("OPENAI_API_KEY"):
+        print(
+            "OPENAI_API_KEY is set and takes priority over this login. "
+            "Unset it to use your ChatGPT subscription.",
+            file=sys.stderr,
+        )
     return 0
 
 
-def _logout() -> int:
-    if delete_auth():
-        print(f"Removed {auth_path()}", file=sys.stderr)
+def _logout(provider: str = "xai") -> int:
+    path = openai_oauth.auth_path() if provider == "openai" else auth_path()
+    try:
+        removed = openai_oauth.delete_auth() if provider == "openai" else delete_auth()
+    except (OAuthError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if removed:
+        print(f"Removed {path}", file=sys.stderr)
     else:
         print("No saved login.", file=sys.stderr)
     return 0

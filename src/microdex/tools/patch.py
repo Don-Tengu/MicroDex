@@ -2,11 +2,15 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+import os
+import stat
+from typing import TYPE_CHECKING, Literal
 
-from microdex.agent.state import ToolResult
-from microdex.schemas import ApplyPatchArgs
 from microdex.tools.paths import resolve_workspace_path
+
+if TYPE_CHECKING:
+    from microdex.agent.state import ToolResult
+    from microdex.schemas import ApplyPatchArgs
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,7 +20,7 @@ class FileChange:
     body: list[str]
 
 
-def apply_patch(args: ApplyPatchArgs, cwd: str) -> ToolResult:
+def apply_patch(args: "ApplyPatchArgs", cwd: str) -> "ToolResult":
     try:
         changes = _parse_patch(args.patch)
         plan = _preflight(changes, cwd)
@@ -25,12 +29,25 @@ def apply_patch(args: ApplyPatchArgs, cwd: str) -> ToolResult:
                 path.unlink()
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            _write_file(path, content, create=kind == "add")
     except (OSError, UnicodeError, ValueError) as exc:
         return {"ok": False, "output": str(exc)}
 
     summary = "\n".join(f"{change.kind}: {change.path}" for change in changes)
     return {"ok": True, "output": summary}
+
+
+def _write_file(path: Path, content: str, *, create: bool) -> None:
+    flags = os.O_WRONLY | os.O_NOFOLLOW
+    if create:
+        flags |= os.O_CREAT | os.O_EXCL
+    descriptor = os.open(path, flags, 0o666)
+    with os.fdopen(descriptor, "wb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"refusing to modify non-regular or hard-linked file: {path}")
+        stream.truncate(0)
+        stream.write(content.encode("utf-8"))
 
 
 def _parse_patch(patch: str) -> list[FileChange]:
@@ -84,6 +101,8 @@ def _preflight(
 
     for change in changes:
         path = resolve_workspace_path(cwd, change.path)
+        if path.exists() and path.stat().st_nlink > 1:
+            raise ValueError(f"refusing to modify hard-linked file: {change.path}")
         if path in projected:
             current = projected[path]
         elif path.exists():

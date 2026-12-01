@@ -36,10 +36,12 @@ export type TuiOptions = {
   checkpoint: string;
   provider: string;
   model?: string;
+  permissionArgs?: string[];
 };
 
 type Approval = {
-  callId: string;
+  approvalId: string;
+  turnId: string;
   toolName: string;
   cwd: string;
   details: string;
@@ -91,6 +93,7 @@ export class TuiApp {
       checkpoint: options.checkpoint,
       provider: options.provider,
       model: options.model,
+      permissionArgs: options.permissionArgs,
       onMessage: (message) => this.onBridgeMessage(message),
       onExit: (code) => this.onBridgeExit(code),
     });
@@ -214,7 +217,8 @@ export class TuiApp {
         break;
       case "tool_approval_requested":
         this.approval = {
-          callId: event.tool_call_id || "",
+          approvalId: event.approval_id || "",
+          turnId: event.turn_id || "",
           toolName: event.tool_name || "tool",
           cwd: event.cwd || this.cwd,
           details: this.approvalDetails(event),
@@ -222,23 +226,37 @@ export class TuiApp {
         };
         this.status = "Tool approval required";
         break;
+      case "tool_approval_resolved":
+        if (this.approval?.approvalId === event.approval_id) this.approval = undefined;
+        break;
+      case "session_closed":
+        this.approval = undefined;
+        transcriptChanged = this.finishThinking();
+        transcriptChanged = this.finishRunningTools("Session closed") || transcriptChanged;
+        this.busy = false;
+        this.status = "Session closed";
+        break;
       case "input_queued":
         this.status = "Instruction queued for this turn";
         break;
       case "turn_completed":
+        if (this.approval?.turnId === event.turn_id) this.approval = undefined;
         transcriptChanged = this.finishThinking();
         this.busy = false;
         this.streamOpen = false;
         this.status = "Ready";
         break;
       case "turn_aborted":
+        if (this.approval?.turnId === event.turn_id) this.approval = undefined;
         transcriptChanged = this.finishThinking();
+        transcriptChanged = this.finishRunningTools("Tool execution interrupted; effects may be partial") || transcriptChanged;
         this.busy = false;
         this.streamOpen = false;
         this.status = `Turn interrupted${event.reason ? `: ${event.reason}` : ""}`;
         break;
       case "error":
         this.finishThinking();
+        this.finishRunningTools("Tool result unavailable after turn failure");
         this.busy = false;
         this.streamOpen = false;
         this.status = event.text || "Runtime error";
@@ -254,11 +272,21 @@ export class TuiApp {
 
   private approvalDetails(event: RuntimeEvent): string {
     const args = event.tool_arguments || {};
-    if (event.tool_name === "exec_command") {
-      return String(args.cmd || "") + (args.workdir ? `\nworkdir: ${String(args.workdir)}` : "");
+    let action: string;
+    if (event.tool_name === "exec_command") action = String(args.cmd || "");
+    else if (event.tool_name === "apply_patch") action = String(args.patch || "");
+    else action = JSON.stringify(args, null, 2);
+    const lines = [action];
+    if (event.reason) lines.push(`\nReason: ${event.reason}`);
+    const permissions = event.requested_permissions;
+    for (const grant of permissions?.write_paths || []) {
+      lines.push(`Additional write (${grant.recursive ? "directory subtree" : "single path"}): ${grant.path}`);
     }
-    if (event.tool_name === "apply_patch") return String(args.patch || "");
-    return JSON.stringify(args, null, 2);
+    if (permissions?.network_access) {
+      lines.push("Additional network: outbound IP access for this invocation and its children");
+    }
+    lines.push("Approval applies to this exact invocation only; other sandbox restrictions remain.");
+    return lines.join("\n");
   }
 
   private onKey(text: string, key: KeyPress): void {
@@ -637,7 +665,8 @@ export class TuiApp {
     if (!this.approval) return;
     this.bridge.send({
       op: "approval_decision",
-      tool_call_id: this.approval.callId,
+      approval_id: this.approval.approvalId,
+      turn_id: this.approval.turnId,
       approved,
     });
     this.status = approved ? `Approved ${this.approval.toolName}` : `Denied ${this.approval.toolName}`;
@@ -707,6 +736,18 @@ export class TuiApp {
       expanded: false,
       groupOpen: false,
     });
+  }
+
+  private finishRunningTools(reason: string): boolean {
+    let changed = false;
+    for (const entry of this.entries) {
+      if (entry.kind !== "tool" || !entry.running) continue;
+      entry.running = false;
+      entry.ok = false;
+      entry.output = entry.output ? `${entry.output}\n${reason}` : reason;
+      changed = true;
+    }
+    return changed;
   }
 
   private toggleHit(target: HitTarget): void {

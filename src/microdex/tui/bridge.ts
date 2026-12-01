@@ -9,6 +9,7 @@ export class RuntimeBridge {
     checkpoint: string;
     provider: string;
     model?: string;
+    permissionArgs?: string[];
     onMessage: (message: BridgeMessage) => void;
     onExit: (code: number) => void;
   };
@@ -18,6 +19,7 @@ export class RuntimeBridge {
     checkpoint: string;
     provider: string;
     model?: string;
+    permissionArgs?: string[];
     onMessage: (message: BridgeMessage) => void;
     onExit: (code: number) => void;
   }) {
@@ -37,6 +39,7 @@ export class RuntimeBridge {
       this.options.provider,
     ];
     if (this.options.model) args.push("--model", this.options.model);
+    args.push(...(this.options.permissionArgs || []));
 
     this.child = spawn(python, args, {
       cwd: this.options.cwd,

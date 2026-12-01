@@ -14,6 +14,7 @@ The outer submission_loop and RegularTask live in microdex.runtime.
 """
 
 from collections.abc import Callable
+import asyncio
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -21,9 +22,10 @@ from langgraph.graph.state import CompiledStateGraph
 from microdex.agent.nodes.model import sample_node
 from microdex.agent.nodes.tools import tools_node
 from microdex.agent.routing import route_after_input, route_after_sample
-from microdex.agent.state import ToolCallState, TurnState, user_message
+from microdex.agent.state import ToolCallState, ToolResult, TurnState, user_message
 from microdex.client import ModelClient, ScriptedModelClient
 from microdex.events import emit
+from microdex.runtime.execution import ToolExecutionAborted
 
 
 def build_turn_graph(
@@ -31,17 +33,33 @@ def build_turn_graph(
     checkpointer=None,
     *,
     drain_pending_inputs: Callable[[], list[str]] | None = None,
-    request_approval: Callable[[ToolCallState, str], bool] | None = None,
+    execute_tool: Callable[[ToolCallState, str], ToolResult] | None = None,
+    check_cancelled: Callable[[str], None] | None = None,
 ) -> CompiledStateGraph:
     drain_pending_inputs = drain_pending_inputs or (list)
 
+    def guard(state: TurnState) -> None:
+        if check_cancelled is not None:
+            try:
+                check_cancelled(state["turn_id"])
+            except ToolExecutionAborted as exc:
+                raise asyncio.CancelledError(str(exc)) from exc
+
     def sample(state: TurnState) -> dict:
-        return sample_node(state, model_client, emit)
+        guard(state)
+        result = sample_node(state, model_client, emit)
+        guard(state)
+        return result
 
     def tools(state: TurnState) -> dict:
-        return tools_node(state, emit, request_approval)
+        guard(state)
+        try:
+            return tools_node(state, emit, execute_tool, check_cancelled)
+        except ToolExecutionAborted as exc:
+            raise asyncio.CancelledError(str(exc)) from exc
 
     def drain_input(state: TurnState) -> dict:
+        guard(state)
         pending = drain_pending_inputs()
         if not pending:
             return {"needs_follow_up": state["needs_follow_up"]}

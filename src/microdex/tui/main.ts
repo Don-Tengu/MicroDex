@@ -6,6 +6,7 @@ function parseArgs(argv: string[]): TuiOptions {
     cwd: process.env.PWD || ".",
     checkpoint: ".microdex/checkpoints.sqlite",
     provider: "xai",
+    permissionArgs: [],
   };
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index + 1];
@@ -20,6 +21,9 @@ function parseArgs(argv: string[]): TuiOptions {
       index += 1;
     } else if (argv[index] === "--model" && value) {
       options.model = value;
+      index += 1;
+    } else if (["--sandbox", "--ask-for-approval", "--writable-root", "--deny-read", "--network"].includes(argv[index]) && value) {
+      options.permissionArgs!.push(argv[index], value);
       index += 1;
     }
   }

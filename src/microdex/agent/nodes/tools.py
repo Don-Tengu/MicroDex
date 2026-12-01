@@ -10,13 +10,10 @@ from microdex.agent.state import (
     TurnState,
 )
 from microdex.events import Emit, tool_end, tool_start
-from microdex.tools.registry import (
-    execute_tool,
-    is_parallel_safe,
-    requires_approval,
-)
+from microdex.tools.registry import is_parallel_safe
 
-ApprovalRequest = Callable[[ToolCallState, str], bool]
+ToolExecutor = Callable[[ToolCallState, str], ToolResult]
+TurnGuard = Callable[[str], None]
 
 
 def tool_message(call: ToolCallState, result: ToolResult) -> HistoryMessage:
@@ -62,34 +59,36 @@ def record_tool_results(
 def tools_node(
     state: TurnState,
     emit: Emit,
-    request_approval: ApprovalRequest | None = None,
+    execute: ToolExecutor | None = None,
+    check_cancelled: TurnGuard | None = None,
 ) -> dict:
-    """Run all calls from one model response, preserving model order."""
+    """Schedule a batch; runtime callbacks own all authority and execution."""
 
     calls = list(state["pending_calls"])
     results: list[ToolResult] = []
+
+    def guard() -> None:
+        if check_cancelled is not None:
+            check_cancelled(state["turn_id"])
+
+    def dispatch(call: ToolCallState) -> ToolResult:
+        guard()
+        if execute is None:
+            return {
+                "ok": False,
+                "output": "sandbox_unavailable: tools require a session ToolOrchestrator",
+            }
+        result = execute(call, state["turn_id"])
+        guard()
+        return result
+
     index = 0
     while index < len(calls):
+        guard()
         if not is_parallel_safe(calls[index]["name"]):
             call = calls[index]
-            if requires_approval(call["name"]):
-                approved = (
-                    request_approval(call, state["turn_id"])
-                    if request_approval is not None
-                    else False
-                )
-                if not approved:
-                    result = {
-                        "ok": False,
-                        "output": "user declined tool execution",
-                    }
-                    emit(tool_start(call))
-                    emit(tool_end(call, result))
-                    results.append(result)
-                    index += 1
-                    continue
             emit(tool_start(call))
-            result = execute_tool(call, state["cwd"])
+            result = dispatch(call)
             emit(tool_end(call, result))
             results.append(result)
             index += 1
@@ -101,13 +100,13 @@ def tools_node(
         batch = calls[index:end]
         for call in batch:
             emit(tool_start(call))
-        with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-            batch_results = list(
-                pool.map(lambda call: execute_tool(call, state["cwd"]), batch)
-            )
+        with ThreadPoolExecutor(max_workers=min(8, len(batch))) as pool:
+            batch_results = list(pool.map(dispatch, batch))
+        guard()
         for call, result in zip(batch, batch_results, strict=True):
             emit(tool_end(call, result))
         results.extend(batch_results)
         index = end
 
+    guard()
     return record_tool_results(calls, results)

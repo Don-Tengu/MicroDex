@@ -4,7 +4,7 @@
 
 Microdex already has a Python runtime with a `MicrodexThread` per conversation,
 `SessionIo` as the operation boundary, an event stream for model/tool updates,
-SQLite LangGraph checkpoints, per-call tool approvals, steering, and interrupt.
+SQLite LangGraph checkpoints, policy-driven tool approvals, steering, and interrupt.
 The previous CLI was a line-oriented client. It could run one conversation but
 did not provide a launch menu, a directory-scoped session picker, or a
 conversation transcript when restoring a checkpoint.
@@ -48,6 +48,14 @@ decisions travel through `MicrodexThread` and `SessionIo`. The bridge reads
 checkpoint snapshots only to populate the picker and hydrate the transcript.
 The stdin/stdout JSON-lines stream is reserved for protocol messages; Python
 diagnostics go to stderr.
+
+Permission settings are trusted launch arguments, forwarded by Node to the
+Python bridge and snapshotted when a Session is created. The bridge explicitly
+declares approval capability despite using a pipe for stdin. Requests carry a
+unique approval id, turn id, exact action, and single-call permission delta;
+decisions refer to those ids rather than the model tool-call id. Resolved or
+aborted requests close the overlay. Every model tool executes through the
+same macOS sandbox runtime, and an approval never disables immutable limits.
 
 ## Runtime and distribution
 

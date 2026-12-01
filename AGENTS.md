@@ -11,6 +11,7 @@ implementation here. Do not modify the reference repository.
 
 Talk to the user in Simplified Chinese. Keep source code, comments, docstrings,
 and repository documentation in English.
+Write pull request descriptions in English.
 
 ## Architecture
 
@@ -83,9 +84,13 @@ directly.
     AGENTS.override.md or AGENTS.md from project root down to cwd, preferring
     the override file at each level, and include the merged text in every model
     request.
-11. `apply_patch` and `exec_command` wait for a matching ToolApprovalDecision
-    through SessionIo before dispatch. Approval waiters stay in runtime state;
-    interrupt and shutdown reject pending requests.
+11. Calls requiring approval wait for a matching, turn-bound
+    ToolApprovalDecision through SessionIo before dispatch. Approval uses a
+    unique approval id independent of the model tool call id. All four tools
+    execute through the permission orchestrator and OS sandbox; a per-call
+    approval never removes immutable restrictions. Approval waiters, execution
+    gates, and process handles stay in runtime state. Interrupt and shutdown
+    close dispatch gates, abort approvals, and terminate tool process groups.
 12. The TypeScript TUI is a client. It sends JSON-lines operations through
     `tui_bridge.py`; user input, interrupts, and approval decisions must still
     enter through MicrodexThread and SessionIo. The TUI may read checkpoint
@@ -95,7 +100,10 @@ directly.
 
 - src/microdex/runtime/protocol.py: Op, Submission, and EventMsg boundary.
 - src/microdex/runtime/session_io.py: submission and event queues.
-- src/microdex/runtime/approval.py: runtime-owned approval waiters.
+- src/microdex/runtime/approval.py: turn-bound approval waiters.
+- src/microdex/runtime/execution.py: cancellation gates and tool process lifecycle.
+- src/microdex/permissions.py: immutable session policies and per-call grants.
+- src/microdex/sandboxing/: macOS Seatbelt policy compilation.
 - src/microdex/runtime/input_queue.py: active-turn steering input.
 - src/microdex/runtime/session.py: runtime-owned state and active-task slot.
 - src/microdex/runtime/submission_loop.py: long-lived session event loop.
@@ -158,15 +166,28 @@ Codex name for a different responsibility.
 
 The working core includes the submission queue, multi-session runtime,
 steering, cancellation, event stream, project instructions, SQLite
-checkpoints, xAI and OpenAI providers, per-call approval for mutating tools,
-and read/search/patch/shell tools. Model reasoning is checkpointed as its own
+checkpoints, xAI and OpenAI providers, on-request tool approval,
+and sandboxed read/search/patch/shell tools. Model reasoning is checkpointed as its own
 history item and replayed as `reasoning_content` on the next chat request.
 The TUI can delete a saved session that is not the active one.
 
+
+The default macOS policy is workspace-write with on-request approval: host
+files are readable except explicit sensitive denies, cwd and private session
+scratch are writable, and tool network access is disabled. Single-call grants
+may add precise write paths or outbound IP access without removing immutable
+denies. The read-only and untrusted/never approval modes are independent.
+Runtime installations and checkpoint sidecars are protected against tool
+writes. Approval capability belongs to the client, not to runtime stdin TTY
+state. Seatbelt is path-based isolation and does not promise inode-level or
+container-level isolation for existing hard links or detached daemon children.
+
 The following are later slices and must attach at the existing boundaries:
 
-- stronger OS sandbox policy: around tool execution (mutating tools now require
-  client approval before dispatch);
+- Linux sandboxing: an additional backend around the existing tool execution
+  boundary; never fall back silently to unsandboxed execution;
+- command rules and domain-scoped network permission: policy and sandbox
+  extensions, not additional agent loops;
 - context compaction: before model sampling;
 - stop hooks: after a candidate final answer, before graph END;
 - background PTY: behind the tool runtime;

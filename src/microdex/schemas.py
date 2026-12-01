@@ -4,9 +4,9 @@ Inside the graph, state stays a plain dict. Pydantic is used where JSON from
 the model enters, and for the arguments of a tool call.
 """
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ToolCall(BaseModel):
@@ -26,6 +26,7 @@ class ModelOutcome(BaseModel):
     `summary` is Codex `Reasoning.summary`. `raw_content` is
     `ReasoningText`. `encrypted_content` is the opaque continuity blob.
     Chat completions usually fill only `summary`, from `reasoning_content`.
+    Responses keeps its complete output in `response_items` for lossless replay.
     Reasoning does not make the turn continue; only tool calls do.
     """
 
@@ -34,17 +35,20 @@ class ModelOutcome(BaseModel):
     summary: str = ""
     raw_content: str = ""
     encrypted_content: str = ""
+    response_items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class Prompt(BaseModel):
     """Payload of one model call. Codex: `Prompt` in `core/src/client_common.rs`.
 
-    Codex stores `input` as `ResponseItem`s for the Responses API. This client
-    sends chat-completions `messages`, so the field keeps that name.
+    Chat providers use `messages`; ChatGPT OAuth uses Responses `input`.
+    Both are assembled deterministically from the same checkpoint history.
     """
 
     messages: list[dict[str, Any]]
     tools: list[dict[str, Any]]
+    instructions: str = ""
+    responses_input: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ReadFileArgs(BaseModel):
@@ -67,11 +71,53 @@ class ApplyPatchArgs(BaseModel):
     patch: str
 
 
+class WritePathArgs(BaseModel):
+    """An explicit single-file or directory-subtree write grant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    recursive: bool = False
+
+
+class AdditionalPermissionsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    write_paths: list[WritePathArgs] = Field(default_factory=list)
+    network_access: bool = False
+
+
 class ExecCommandArgs(BaseModel):
-    """One shell command. Phase 1 ignores Codex's tty, yield, and login fields."""
+    """One command, optionally requesting a single sandboxed permission grant."""
+
+    model_config = ConfigDict(extra="forbid")
 
     cmd: str
     workdir: str = ""
+    sandbox_permissions: Literal["use_default", "with_additional_permissions"] = (
+        "use_default"
+    )
+    additional_permissions: AdditionalPermissionsArgs = Field(
+        default_factory=AdditionalPermissionsArgs
+    )
+    justification: str = ""
+
+    @model_validator(mode="after")
+    def validate_permission_request(self) -> "ExecCommandArgs":
+        additional = self.additional_permissions
+        requested = bool(additional.write_paths or additional.network_access)
+        if self.sandbox_permissions == "use_default":
+            if requested:
+                raise ValueError(
+                    "additional_permissions requires sandbox_permissions="
+                    "with_additional_permissions"
+                )
+        elif not requested or not self.justification.strip():
+            raise ValueError(
+                "with_additional_permissions requires a nonempty permission "
+                "request and justification"
+            )
+        return self
 
 
 class UnknownTool(ValueError):

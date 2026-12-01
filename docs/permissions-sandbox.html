@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microdex · Permissions and Sandbox</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js" integrity="sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/" crossorigin="anonymous"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: 'JetBrains Mono', monospace;
+      background: #020617;
+      min-height: 100vh;
+      padding: 2rem;
+      color: white;
+    }
+    
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+    
+    .header {
+      margin-bottom: 2rem;
+    }
+    
+    .header-row {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 0.5rem;
+    }
+    
+    .pulse-dot {
+      width: 12px;
+      height: 12px;
+      background: #22d3ee;
+      border-radius: 50%;
+      animation: pulse 2s infinite;
+    }
+    
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+    
+    .subtitle {
+      color: #94a3b8;
+      font-size: 0.875rem;
+      margin-left: 1.75rem;
+    }
+    
+    .diagram-container {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 1rem;
+      border: 1px solid #1e293b;
+      padding: 1.5rem;
+      overflow-x: auto;
+    }
+    
+    svg {
+      width: 100%;
+      min-width: 900px;
+      display: block;
+    }
+    
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem;
+      margin-top: 2rem;
+    }
+    
+    .card {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 0.75rem;
+      border: 1px solid #1e293b;
+      padding: 1.25rem;
+    }
+    
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+    
+    .card-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.violet { background: #a78bfa; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+    
+    .card h3 {
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+    
+    .card ul {
+      list-style: none;
+      color: #94a3b8;
+      font-size: 0.75rem;
+    }
+    
+    .card li {
+      margin-bottom: 0.375rem;
+    }
+    
+    .footer {
+      text-align: center;
+      margin-top: 1.5rem;
+      color: #475569;
+      font-size: 0.75rem;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 0.5rem;
+      margin-left: auto;
+      flex-shrink: 0;
+      align-items: center;
+    }
+    .toolbar-toggle {
+      background: transparent;
+      border: none;
+      color: #475569;
+      cursor: pointer;
+      font-size: 1.25rem;
+      line-height: 1;
+      padding: 0.25rem 0.5rem;
+      border-radius: 0.375rem;
+      transition: color 0.2s, background 0.2s;
+    }
+    .toolbar-toggle:hover { color: #94a3b8; background: rgba(30, 41, 59, 0.5); }
+    .toolbar-actions {
+      display: none;
+      gap: 0.5rem;
+    }
+    .toolbar.expanded .toolbar-actions { display: flex; }
+    .toolbar-actions button {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid #334155;
+      color: #94a3b8;
+      padding: 0.375rem 0.75rem;
+      border-radius: 0.375rem;
+      font-family: inherit;
+      font-size: 0.75rem;
+      cursor: pointer;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+    .toolbar-actions button:hover {
+      background: rgba(51, 65, 85, 0.8);
+      color: white;
+      border-color: #475569;
+    }
+
+    @media print {
+      body { background: #020617; padding: 1rem; }
+      .toolbar { display: none !important; }
+    }
+  
+.container{max-width:1280px}body{line-height:1.65}h1{font-size:28px}.eyebrow{color:#34d399;font-size:11px;letter-spacing:.15em;margin-bottom:10px}.subtitle{max-width:1000px;margin-top:12px;font-size:13px}.diagram-container{padding:8px}.cards{margin-top:20px}.card p{font-size:12px;color:#94a3b8}.card h3{font-size:14px}.note{font-size:12px;color:#94a3b8;margin:18px 0}.examples{width:100%;border-collapse:collapse;font-size:12px;margin-top:20px}.examples td,.examples th{padding:14px 16px;text-align:left;border-bottom:1px solid #1e293b;vertical-align:top}.examples th{color:#e2e8f0;background:#0f172a}.examples td{color:#94a3b8}code{font-family:inherit;color:#cbd5e1}a{color:#67e8f9}.footer{text-align:left;margin-top:24px}svg{min-width:1000px}.subheading{font-size:16px;margin:28px 0 10px} .pulse-dot{flex-shrink:0}@media(max-width:700px){body{padding:16px}.header-row{flex-wrap:wrap}.cards{grid-template-columns:1fr}}@media print{svg{min-width:0}}
+</style>
+</head>
+<body><main class="container" id="report-container"><header class="header"><p class="eyebrow">MICRODEX / A SMALL MAP OF TOOL AUTHORITY</p><div class="header-row"><span class="pulse-dot"></span><h1>Permissions → Approval → Sandbox</h1><div class="toolbar">
+          <div class="toolbar-actions">
+            <button onclick="copyAsImage(this)">📋 Copy</button>
+            <button onclick="downloadPNG(this)">🖼️ PNG</button>
+            <button onclick="downloadPDF(this)">📄 PDF</button>
+          </div>
+          <button class="toolbar-toggle" onclick="this.parentElement.classList.toggle('expanded')" title="Export options" aria-label="Export options">⋯</button>
+        </div></div><p class="subtitle">The policy defines what is allowed. An approval can add a specific permission for one invocation. The OS sandbox enforces the resulting limits.</p></header><div class="diagram-container"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 890" role="img" aria-label="Permissions decide authority; approval adds one-call authority; Seatbelt enforces it"><title>Microdex permissions and sandbox execution</title><defs><pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#1e293b" stroke-width=".5"/></pattern><marker id="arrow-green" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0 0L9 3.5L0 7Z" fill="#34d399"/></marker><marker id="arrow-orange" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0 0L9 3.5L0 7Z" fill="#fb923c"/></marker><marker id="arrow-rose" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0 0L9 3.5L0 7Z" fill="#fb7185"/></marker><marker id="arrow-cyan" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0 0L9 3.5L0 7Z" fill="#22d3ee"/></marker><marker id="arrow-violet" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><path d="M0 0L9 3.5L0 7Z" fill="#a78bfa"/></marker></defs><rect width="1200" height="890" fill="url(#grid)"/><rect x="20" y="20" width="1160" height="560" rx="12" fill="#0b1220" stroke="#34d399" stroke-dasharray="7 5"/><rect x="20" y="630" width="1160" height="175" rx="12" fill="#0b1220" stroke="#fb7185" stroke-dasharray="7 5"/><polyline points="600,185 600,245" fill="none" stroke="#22d3ee" stroke-width="1.7" marker-end="url(#arrow-cyan)"/><polyline points="200,185 200,215 440,215 440,265" fill="none" stroke="#a78bfa" stroke-width="1.7" marker-end="url(#arrow-violet)"/><polyline points="1000,185 1000,215 760,215 760,265" fill="none" stroke="#fb7185" stroke-width="1.7" marker-end="url(#arrow-rose)"/><polyline points="440,300 190,300 190,430" fill="none" stroke="#34d399" stroke-width="1.7" marker-end="url(#arrow-green)"/><polyline points="600,333 600,430" fill="none" stroke="#fb923c" stroke-width="1.7" marker-end="url(#arrow-orange)"/><polyline points="760,300 1020,300 1020,430" fill="none" stroke="#fb7185" stroke-width="1.7" marker-end="url(#arrow-rose)"/><polyline points="190,530 190,600 550,600 550,705" fill="none" stroke="#34d399" stroke-width="1.7" marker-end="url(#arrow-green)"/><polyline points="600,530 600,600 650,600 650,705" fill="none" stroke="#fb923c" stroke-width="1.7" marker-end="url(#arrow-orange)"/><polyline points="750,480 820,480 820,555 1020,555 1020,530" fill="none" stroke="#fb7185" stroke-width="1.7" marker-end="url(#arrow-rose)"/><rect x="40" y="75" width="320" height="110" rx="7" fill="#0f172a"/><rect x="40" y="75" width="320" height="110" rx="7" fill="#a78bfa" fill-opacity=".10" stroke="#a78bfa" stroke-width="1.5"/><rect x="440" y="75" width="320" height="110" rx="7" fill="#0f172a"/><rect x="440" y="75" width="320" height="110" rx="7" fill="#22d3ee" fill-opacity=".10" stroke="#22d3ee" stroke-width="1.5"/><rect x="840" y="75" width="320" height="110" rx="7" fill="#0f172a"/><rect x="840" y="75" width="320" height="110" rx="7" fill="#fb7185" fill-opacity=".10" stroke="#fb7185" stroke-width="1.5"/><rect x="440" y="245" width="320" height="88" rx="7" fill="#0f172a"/><rect x="440" y="245" width="320" height="88" rx="7" fill="#34d399" fill-opacity=".10" stroke="#34d399" stroke-width="1.5"/><rect x="40" y="430" width="300" height="100" rx="7" fill="#0f172a"/><rect x="40" y="430" width="300" height="100" rx="7" fill="#34d399" fill-opacity=".10" stroke="#34d399" stroke-width="1.5"/><rect x="450" y="430" width="300" height="100" rx="7" fill="#0f172a"/><rect x="450" y="430" width="300" height="100" rx="7" fill="#fb923c" fill-opacity=".10" stroke="#fb923c" stroke-width="1.5"/><rect x="880" y="430" width="280" height="100" rx="7" fill="#0f172a"/><rect x="880" y="430" width="280" height="100" rx="7" fill="#fb7185" fill-opacity=".10" stroke="#fb7185" stroke-width="1.5"/><rect x="280" y="705" width="640" height="76" rx="7" fill="#0f172a"/><rect x="280" y="705" width="640" height="76" rx="7" fill="#fb7185" fill-opacity=".10" stroke="#fb7185" stroke-width="1.5"/><text x="40" y="47" fill="#34d399" font-size="13" text-anchor="start">TRUSTED PYTHON PARENT / decides permissions; keeps the model connection outside the tool sandbox</text><text x="40" y="657" fill="#fb7185" font-size="13" text-anchor="start">macOS / Seatbelt enforces the limit</text><text x="56" y="102" fill="#f8fafc" font-size="14" text-anchor="start">Session base permissions</text><text x="56" y="124" fill="#94a3b8" font-size="11.4" text-anchor="start">Read host files, except denied paths</text><text x="56" y="143" fill="#94a3b8" font-size="11.4" text-anchor="start">Write cwd + private session scratch</text><text x="56" y="162" fill="#94a3b8" font-size="11.4" text-anchor="start">Tool network is disabled by default</text><text x="456" y="102" fill="#f8fafc" font-size="14" text-anchor="start">Agent requests a tool</text><text x="456" y="124" fill="#94a3b8" font-size="11.4" text-anchor="start">read_file / rg / apply_patch / shell</text><text x="456" y="143" fill="#94a3b8" font-size="11.4" text-anchor="start">The model proposes an action</text><text x="456" y="162" fill="#94a3b8" font-size="11.4" text-anchor="start">It cannot change the base policy</text><text x="856" y="102" fill="#f8fafc" font-size="14" text-anchor="start">Immutable protections</text><text x="856" y="124" fill="#94a3b8" font-size="11.4" text-anchor="start">Credentials: denied reads and writes</text><text x="856" y="143" fill="#94a3b8" font-size="11.4" text-anchor="start">Runtime / checkpoints: denied writes</text><text x="856" y="162" fill="#94a3b8" font-size="11.4" text-anchor="start">Approval cannot remove these limits</text><text x="456" y="272" fill="#f8fafc" font-size="14" text-anchor="start">Permission check</text><text x="456" y="294" fill="#94a3b8" font-size="11.4" text-anchor="start">ToolOrchestrator evaluates the call</text><text x="456" y="313" fill="#94a3b8" font-size="11.4" text-anchor="start">and freezes its exact execution plan</text><text x="56" y="457" fill="#f8fafc" font-size="14" text-anchor="start">A / Use base permissions</text><text x="56" y="479" fill="#94a3b8" font-size="11.4" text-anchor="start">No new permission requested</text><text x="56" y="498" fill="#94a3b8" font-size="11.4" text-anchor="start">Default on-request: run automatically</text><text x="56" y="517" fill="#94a3b8" font-size="11.4" text-anchor="start">The sandbox still limits side effects</text><text x="466" y="457" fill="#f8fafc" font-size="14" text-anchor="start">B / Ask for one-call additions</text><text x="466" y="479" fill="#94a3b8" font-size="11.4" text-anchor="start">ApprovalBroker → UI → SessionIo</text><text x="466" y="498" fill="#94a3b8" font-size="11.4" text-anchor="start">Show exact action + write/network delta</text><text x="466" y="517" fill="#94a3b8" font-size="11.4" text-anchor="start">This approval is not remembered</text><text x="896" y="457" fill="#f8fafc" font-size="14" text-anchor="start">C / Return a tool error</text><text x="896" y="479" fill="#94a3b8" font-size="11.4" text-anchor="start">Forbidden extension or user denial</text><text x="896" y="498" fill="#94a3b8" font-size="11.4" text-anchor="start">Nothing is dispatched for this call</text><text x="896" y="517" fill="#94a3b8" font-size="11.4" text-anchor="start">The model receives an observation</text><text x="296" y="732" fill="#f8fafc" font-size="14" text-anchor="start">Tool runs in an OS-restricted subprocess</text><text x="296" y="754" fill="#94a3b8" font-size="11.4" text-anchor="start">read_file · rg · apply_patch · exec_command</text><text x="296" y="773" fill="#94a3b8" font-size="11.4" text-anchor="start">Base policy + approved additions; immutable protections stay in force</text><text x="600.0" y="221" text-anchor="middle" fill="#22d3ee" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">action</text><text x="315" y="208" text-anchor="middle" fill="#a78bfa" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">base policy</text><text x="885" y="208" text-anchor="middle" fill="#fb7185" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">hard limits</text><text x="190" y="387" text-anchor="middle" fill="#34d399" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">within base authority</text><text x="600.0" y="388" text-anchor="middle" fill="#fb923c" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">explicit permission addition</text><text x="1020" y="387" text-anchor="middle" fill="#fb7185" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">would remove hard limits</text><text x="335" y="593" text-anchor="middle" fill="#34d399" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">same base policy</text><text x="705" y="611" text-anchor="middle" fill="#fb923c" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">approve once</text><text x="845" y="546" text-anchor="middle" fill="#fb7185" font-size="11.5" stroke="#0b1220" stroke-width="5" paint-order="stroke">deny</text><text x="940" y="732" fill="#94a3b8" font-size="11.5" text-anchor="start">Tool results go back</text><text x="940" y="752" fill="#94a3b8" font-size="11.5" text-anchor="start">to the Agent Loop.</text><text x="40" y="850" fill="#34d399" font-size="11.5" text-anchor="start">Green: baseline execution</text><text x="370" y="850" fill="#fb923c" font-size="11.5" text-anchor="start">Orange: optional human approval</text><text x="790" y="850" fill="#fb7185" font-size="11.5" text-anchor="start">Rose: enforced limits / rejection</text></svg></div><div class="cards"><article class="card"><div class="card-header"><span class="card-dot violet"></span><h3>Policy: what is allowed?</h3></div><p>The client chooses a base policy when the Session is created. The model can request additions, but cannot rewrite that policy.</p></article><article class="card"><div class="card-header"><span class="card-dot amber"></span><h3>Approval: allow this addition?</h3></div><p>The user reviews the exact invocation and added authority. Approval applies to one call; it never turns off the sandbox.</p></article><article class="card"><div class="card-header"><span class="card-dot rose"></span><h3>Sandbox: enforce the limit</h3></div><p>All four tools run as restricted child processes. The model HTTP client, queues and checkpoint writer stay in the trusted parent.</p></article></div><h2 class="subheading">Read the design through three examples</h2><table class="examples"><thead><tr><th>Example</th><th>Default behavior</th></tr></thead><tbody><tr><td>Write <code>notes.txt</code> inside an ordinary target workspace</td><td>Run directly in the base sandbox, unless the target is a protected path.</td></tr><tr><td>Shell writes <code>/other/result.txt</code></td><td>Without a permission request: blocked, with no automatic approval or retry. A new explicit request for that path can ask for one-call approval. Patch targets can derive the missing grants automatically.</td></tr><tr><td>Read a denied credential such as <code>~/.ssh/id_rsa</code></td><td>Rejected. Approval cannot unlock immutable denied paths.</td></tr></tbody></table><p class="note"><strong>Mode shown:</strong> workspace-write + on-request. In untrusted mode every shell/patch call asks first; never mode rejects requests that require approval. A network addition permits outbound IP access for that invocation and its children, not a particular domain.</p><p class="note"><strong>Interrupt:</strong> submission_loop closes the turn's dispatch gate, aborts pending approvals, and terminates registered tool process groups. The Session survives and accepts the next input.</p><footer class="footer">Source-grounded overview · 2026-11-30 · macOS first · path-based enforcement, not inode/container isolation.<br>Diagram layout only; this artifact does not validate actual sandbox enforcement. Export needs the pinned CDN libraries.<br>Code: <a href="../src/microdex/permissions.py">permissions.py</a> · <a href="../src/microdex/tools/orchestrator.py">ToolOrchestrator</a> · <a href="../src/microdex/sandboxing/seatbelt.py">SeatbeltBackend</a></footer></main>  <script>
+    async function copyAsImage(btn) {
+      const orig = btn.textContent;
+      try {
+        const el = document.getElementById('report-container');
+        const r = el.getBoundingClientRect();
+        const pad = 32;
+        const canvas = await html2canvas(document.body, { backgroundColor: '#020617', scale: 2, useCORS: true, ignoreElements: (e) => e.classList && e.classList.contains('toolbar'), x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+        const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        btn.textContent = '✓ Copied!';
+      } catch (e) {
+        btn.textContent = '✗ Failed';
+      }
+      setTimeout(() => btn.textContent = orig, 2000);
+    }
+
+    async function downloadPNG(btn) {
+      const orig = btn.textContent;
+      btn.textContent = '⏳ ...';
+      try {
+        const el = document.getElementById('report-container');
+        const r = el.getBoundingClientRect();
+        const pad = 32;
+        const canvas = await html2canvas(document.body, { backgroundColor: '#020617', scale: 2, useCORS: true, ignoreElements: (e) => e.classList && e.classList.contains('toolbar'), x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+        const link = document.createElement('a');
+        link.download = 'microdex-permissions.png';
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+        btn.textContent = '✓ Done!';
+      } catch (e) {
+        btn.textContent = '✗ Failed';
+      }
+      setTimeout(() => btn.textContent = orig, 2000);
+    }
+
+    async function downloadPDF(btn) {
+      const orig = btn.textContent;
+      btn.textContent = '⏳ ...';
+      try {
+        const el = document.getElementById('report-container');
+        const r = el.getBoundingClientRect();
+        const pad = 32;
+        const canvas = await html2canvas(document.body, { backgroundColor: '#020617', scale: 2, useCORS: true, ignoreElements: (e) => e.classList && e.classList.contains('toolbar'), x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+        const imgData = canvas.toDataURL('image/png');
+        const { jsPDF } = window.jspdf;
+        const orientation = canvas.width > canvas.height ? 'landscape' : 'portrait';
+        const pdf = new jsPDF({ orientation, unit: 'px', format: [canvas.width, canvas.height], hotfixes: ['px_scaling'] });
+        pdf.addImage(imgData, 'PNG', 0, 0, canvas.width, canvas.height);
+        pdf.save('microdex-permissions.pdf');
+        btn.textContent = '✓ Done!';
+      } catch (e) {
+        btn.textContent = '✗ Failed';
+      }
+      setTimeout(() => btn.textContent = orig, 2000);
+    }
+  </script>
+</body></html>

@@ -5,7 +5,7 @@ or comes from the network. The `Prompt` is built in `microdex.agent.nodes.model`
 
 `ModelClient` is the live caller. Codex's struct of the same name lives in
 `codex-rs/core/src/client.rs` and its `stream` method yields `ResponseEvent`s.
-This client speaks chat completions and returns one finished `ModelOutcome`.
+API keys use Chat Completions; ChatGPT OAuth uses the Responses transport.
 `ScriptedModelClient` is a test double. Codex has no counterpart.
 """
 
@@ -23,6 +23,8 @@ from microdex.events import (
     reasoning_raw_content_delta,
 )
 from microdex.oauth import resolve_api_key
+from microdex import openai_oauth
+from microdex.responses import DEFAULT_OAUTH_MODEL, complete_oauth
 from microdex.schemas import ModelOutcome, Prompt, ToolCall
 
 
@@ -147,7 +149,7 @@ def finish_outcome(
 
 
 class ModelClient:
-    """Stream one chat completion. The prompt is sent as built."""
+    """Sample one provider response and keep transport details outside the graph."""
 
     def __init__(
         self,
@@ -160,28 +162,32 @@ class ModelClient:
         if provider not in {"xai", "openai"}:
             raise ValueError("provider must be 'xai' or 'openai'")
         self.provider = provider
+        # None means "resolve at call time" from the provider's environment.
+        self.api_key = api_key
         if provider == "xai":
             self.model = model or os.environ.get("XAI_MODEL") or "grok-4.7"
             self.base_url = (
                 base_url or os.environ.get("XAI_BASE_URL") or "https://api.x.ai/v1"
             )
         else:
-            self.model = model or os.environ.get("OPENAI_MODEL") or ""
+            self.model = model or os.environ.get("OPENAI_MODEL") or (
+                DEFAULT_OAUTH_MODEL if self._uses_openai_oauth() else ""
+            )
             self.base_url = base_url or os.environ.get("OPENAI_BASE_URL") or ""
-        # None means "resolve at call time" from the provider's environment.
-        self.api_key = api_key
 
     def complete(self, prompt: Prompt, emit: Emit) -> ModelOutcome:
+        if self._uses_openai_oauth():
+            if self.base_url:
+                raise RuntimeError(
+                    "OPENAI_BASE_URL is for API-key requests. Unset it to use "
+                    "ChatGPT OAuth with the ChatGPT backend."
+                )
+            return complete_oauth(prompt, self.model or DEFAULT_OAUTH_MODEL, emit)
+        api_key = self._resolve_api_key()
         if not self.model:
             raise RuntimeError(
                 "OpenAI requires --model or OPENAI_MODEL to be set."
             )
-        try:
-            api_key = self._resolve_api_key()
-        except RuntimeError as exc:
-            raise RuntimeError(
-                f"{exc} Core tests use ScriptedModelClient and do not need a credential."
-            ) from exc
         options = {"api_key": api_key, "timeout": 180.0}
         if self.base_url:
             options["base_url"] = self.base_url
@@ -216,6 +222,14 @@ class ModelClient:
             encrypted_content="".join(encrypted),
         )
 
+    def _uses_openai_oauth(self) -> bool:
+        return (
+            self.provider == "openai"
+            and not self.api_key
+            and not os.environ.get("OPENAI_API_KEY")
+            and openai_oauth.has_login()
+        )
+
     def _resolve_api_key(self) -> str:
         if self.provider == "xai":
             return resolve_api_key(self.api_key)
@@ -223,5 +237,8 @@ class ModelClient:
             return self.api_key
         api_key = os.environ.get("OPENAI_API_KEY") or ""
         if not api_key:
-            raise RuntimeError("No OpenAI API key. Set OPENAI_API_KEY.")
+            raise RuntimeError(
+                "No OpenAI credential. Run `microdex login --provider openai`, "
+                "or set OPENAI_API_KEY."
+            )
         return api_key

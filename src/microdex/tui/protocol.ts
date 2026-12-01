@@ -12,6 +12,7 @@ export type HistoryMessage = {
   summary?: string;
   raw_content?: string;
   encrypted_content?: string;
+  response_items?: Array<Record<string, unknown>>;
 };
 
 export type SavedSession = {
@@ -35,6 +36,11 @@ export type RuntimeEvent = {
   reason?: string;
   tool_arguments?: Record<string, unknown>;
   cwd?: string;
+  approval_id?: string;
+  requested_permissions?: {
+    write_paths?: Array<{ path: string; recursive?: boolean }>;
+    network_access?: boolean;
+  };
 };
 
 export type BridgeMessage =
@@ -52,7 +58,7 @@ export type BridgeRequest =
   | { op: "start_session"; cwd?: string; thread_id?: string }
   | { op: "submit"; text: string }
   | { op: "interrupt" }
-  | { op: "approval_decision"; tool_call_id: string; approved: boolean }
+  | { op: "approval_decision"; approval_id: string; turn_id: string; approved: boolean }
   | { op: "changelog" }
   | { op: "quit" };
 

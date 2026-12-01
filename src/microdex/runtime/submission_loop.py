@@ -49,11 +49,13 @@ async def submission_loop(session: Session) -> None:
         receive.cancel()
         with suppress(asyncio.CancelledError):
             await receive
+        await session.abort_active_execution()
         session.approval_broker.reject_pending(close=True)
         if session.active_task is not None:
             session.active_task.cancel()
             await _reap_active_task(session, restart_pending=False)
         session.closed = True
+        session.scratch_directory.cleanup()
         await session.emit(event_msg("session_closed", thread_id=session.id))
 
 
@@ -63,13 +65,15 @@ async def _handle_submission(session: Session, submission: Submission) -> bool:
         return True
 
     if isinstance(op, ToolApprovalDecision):
-        if not session.approval_broker.resolve(op.tool_call_id, op.approved):
+        if not session.approval_broker.resolve(
+            op.approval_id, op.turn_id, op.approved
+        ):
             await session.emit(
                 event_msg(
                     "error",
                     thread_id=session.id,
                     submission_id=submission.id,
-                    text=f"no pending approval for tool call {op.tool_call_id}",
+                    text=f"no pending approval {op.approval_id} for turn {op.turn_id}",
                     ok=False,
                 )
             )
@@ -86,7 +90,7 @@ async def _handle_submission(session: Session, submission: Submission) -> bool:
                 )
             )
         else:
-            session.approval_broker.reject_pending()
+            await session.abort_active_execution()
             session.input_queue.drain()
             session.active_task.cancel()
             await _reap_active_task(session, restart_pending=False)

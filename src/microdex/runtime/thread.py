@@ -36,9 +36,11 @@ class MicrodexThread:
     async def interrupt(self, reason: str = "user") -> str:
         return await self.io.submit(Interrupt(reason=reason))
 
-    async def approve_tool(self, tool_call_id: str, approved: bool) -> str:
+    async def approve_tool(self, approval_id: str, turn_id: str, approved: bool) -> str:
+        if not approval_id or not turn_id or not isinstance(approved, bool):
+            raise ValueError("approval_id, turn_id and a boolean approved are required")
         return await self.io.submit(
-            ToolApprovalDecision(tool_call_id=tool_call_id, approved=approved)
+            ToolApprovalDecision(approval_id=approval_id, turn_id=turn_id, approved=approved)
         )
 
     async def next_event(self) -> EventMsg:

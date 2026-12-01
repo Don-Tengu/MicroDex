@@ -1,13 +1,7 @@
-"""Tool specs and dispatch.
+"""Advertise tools and batching metadata, without a host execution fallback.
 
-Codex registers tools in `codex-rs/core/src/tools/registry.rs` and
-`spec_plan.rs`. This module advertises the four phase-1 tools and sends a
-call to the matching function. Unknown names and invalid arguments become
-`ok=False` here, so a bad call does not crash the graph. The tool bodies
-themselves are core.
+The Session-owned ToolOrchestrator validates and dispatches every live call.
 """
-
-from pydantic import ValidationError
 
 from microdex.agent.state import ToolCallState, ToolResult
 from microdex.schemas import (
@@ -15,18 +9,13 @@ from microdex.schemas import (
     ExecCommandArgs,
     ReadFileArgs,
     RgArgs,
-    UnknownTool,
-    parse_arguments,
 )
-from microdex.tools.filesystem import read_file
-from microdex.tools.patch import apply_patch
-from microdex.tools.search import rg
-from microdex.tools.shell import exec_command
 
 _SPECS = (
     (
         "read_file",
-        "Read a UTF-8 text file. `path` is relative to the working directory.",
+        "Read a UTF-8 text file within the effective sandbox read permissions. "
+        "`path` may be absolute or relative to the working directory.",
         ReadFileArgs,
     ),
     (
@@ -44,17 +33,12 @@ _SPECS = (
     (
         "exec_command",
         "Run one shell command and wait for it to finish. "
-        "The tool applies its own timeout and output cap.",
+        "The tool applies its own timeout, output cap and OS sandbox. "
+        "Use with_additional_permissions and a justification to request "
+        "single-call write paths or outbound IP network access.",
         ExecCommandArgs,
     ),
 )
-
-_HANDLERS = {
-    "read_file": read_file,
-    "rg": rg,
-    "apply_patch": apply_patch,
-    "exec_command": exec_command,
-}
 
 # Only side-effect-free tools may share a worker batch. Mutating tools are
 # barriers because model call order may encode a dependency.
@@ -87,19 +71,16 @@ def is_parallel_safe(name: str) -> bool:
 
 
 def requires_approval(name: str) -> bool:
+    """Identify operations covered by the untrusted approval policy."""
+
     return name in _REQUIRES_APPROVAL
 
 
 def execute_tool(call: ToolCallState, cwd: str) -> ToolResult:
-    """Validate one call and turn recoverable failures into tool results."""
+    """Fail closed for callers bypassing the runtime-owned tool orchestrator."""
 
-    try:
-        parsed = parse_arguments(call)
-    except UnknownTool as exc:
-        return {"ok": False, "output": f"unknown tool: {exc.name}"}
-    except ValidationError as exc:
-        return {"ok": False, "output": str(exc)}
-    try:
-        return _HANDLERS[call["name"]](parsed, cwd)
-    except Exception as exc:
-        return {"ok": False, "output": f"{type(exc).__name__}: {exc}"}
+    del call, cwd
+    return {
+        "ok": False,
+        "output": "tool_runtime_required: execute tools through an active MicrodexThread",
+    }
