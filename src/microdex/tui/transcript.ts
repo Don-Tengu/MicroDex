@@ -1,4 +1,5 @@
 import type { HistoryMessage } from "./protocol.ts";
+import { renderMarkdown } from "./markdown.ts";
 import { BOLD, RESET, bandBg, diffGreen, diffRed, muted, text, textSecondary, warning } from "./theme.ts";
 
 /** Grok scrollback inset: two columns on each side, clear of the terminal edge. */
@@ -134,7 +135,7 @@ export function layoutTranscript(entries: TranscriptEntry[], widthLimit: number,
     }
     if (entry?.kind === "user") pushUser(lines, hits, entry, index, width);
     else if (entry?.kind === "thinking") pushThinking(lines, hits, entry, index, width);
-    else if (entry?.kind === "assistant") pushPlain(lines, entry.text, text, width);
+    else if (entry?.kind === "assistant") pushMarkdown(lines, entry.text, width);
     else if (entry?.kind === "system") pushPlain(lines, `· ${entry.text}`, warning, width);
     index += 1;
   }
@@ -266,6 +267,14 @@ function pushUser(
   });
   lines.push(inset(bandLine("", "", width)));
   hits.push({ start, end: lines.length, target: { kind: "user", index } });
+  lines.push("");
+}
+
+function pushMarkdown(lines: string[], source: string, width: number): void {
+  const pad = " ".repeat(INSET);
+  for (const line of renderMarkdown(source || " ", width)) {
+    lines.push(line ? `${pad}${line}` : "");
+  }
   lines.push("");
 }
 

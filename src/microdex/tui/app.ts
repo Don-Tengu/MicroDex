@@ -10,6 +10,8 @@ import {
   chatScrollMetrics,
   chatScrollLimit,
   homeMenuIndexAt,
+  resumeCloseButtonHit,
+  resumeSearchBarHit,
   resumeSessionIndexAt,
   renderApproval,
   renderChangelog,
@@ -19,7 +21,7 @@ import {
   selectionText,
   type TextSelection,
 } from "./render.ts";
-import { Terminal, type MouseEvent } from "./terminal.ts";
+import { Terminal, type CursorPosition, type MouseEvent } from "./terminal.ts";
 import { WheelNormalizer } from "./scroll.ts";
 import {
   historyToTranscript,
@@ -60,6 +62,8 @@ export class TuiApp {
   private draft = "";
   private sessions: SavedSession[] = [];
   private selectedSession = 0;
+  private resumeQuery = "";
+  private resumeSearching = false;
   private pendingDeletes = new Set<string>();
   private entries: TranscriptEntry[] = [];
   private locationPath = "";
@@ -80,6 +84,9 @@ export class TuiApp {
   private approval: Approval | undefined;
   private initialPrompt: string | undefined;
   private status = "";
+  private turnStartedAt: number | undefined;
+  private spinnerFrame = 0;
+  private spinnerTimer: ReturnType<typeof setInterval> | undefined;
   private changelog: string[] = [];
   private closing = false;
   private shutdownTimer: ReturnType<typeof setTimeout> | undefined;
@@ -122,14 +129,18 @@ export class TuiApp {
         this.provider = message.provider;
         this.model = message.model;
         this.version = message.version;
+        this.refreshLocation();
         break;
       case "sessions_loaded":
         for (const id of [...this.pendingDeletes]) {
           if (!message.sessions.some((session) => session.id === id)) this.pendingDeletes.delete(id);
         }
         this.sessions = message.sessions.filter((session) => !this.pendingDeletes.has(session.id));
-        this.cwd = message.cwd;
-        this.selectedSession = Math.min(this.selectedSession, Math.max(0, this.sessions.length - 1));
+        if (this.cwd !== message.cwd) {
+          this.cwd = message.cwd;
+          this.refreshLocation();
+        }
+        this.selectedSession = Math.min(this.selectedSession, Math.max(0, this.filteredSessions().length - 1));
         if (this.page === "resume" && this.status === "Loading sessions…") this.status = "";
         break;
       case "session_loaded":
@@ -170,24 +181,30 @@ export class TuiApp {
   }
 
   private onRuntimeEvent(event: RuntimeEvent): void {
+    const width = Math.max(40, process.stdout.columns || 80);
+    const height = Math.max(18, process.stdout.rows || 24);
+    const preserveScroll = this.chatScroll > 0;
+    const beforeTotal = preserveScroll
+      ? chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd).totalLines
+      : 0;
     let transcriptChanged = false;
     switch (event.kind) {
       case "turn_started":
         this.busy = true;
         this.streamOpen = false;
+        this.turnStartedAt = this.turnStartedAt ?? Date.now();
         this.status = "Working";
         break;
       case "reasoning_content_delta":
         this.appendThinking(event.text || "");
-        this.status = "Thinking\u2026";
+        this.status = "Thinking";
         transcriptChanged = true;
-        this.chatScroll = 0;
         break;
       case "reasoning_raw_content_delta":
         break;
       case "agent_message_content_delta":
         this.finishThinking();
-        this.status = "Responding\u2026";
+        this.status = "Responding";
         if (!this.streamOpen) {
           this.entries.push({ kind: "assistant", text: event.text || "" });
           this.streamOpen = true;
@@ -200,21 +217,26 @@ export class TuiApp {
           }
           transcriptChanged = true;
         }
-        this.chatScroll = 0;
         break;
       case "tool_start":
         this.finishThinking();
         this.streamOpen = false;
-        this.status = "Working";
+        this.status = toolStatusLabel(event.tool_name);
         this.entries.push(runningTool(event));
         transcriptChanged = true;
-        this.chatScroll = 0;
         break;
-      case "tool_end":
+      case "tool_end": {
         this.streamOpen = false;
         this.finishTool(event);
+        const activeTool = this.entries.find(
+          (entry): entry is ToolEntry => entry.kind === "tool" && entry.running,
+        );
+        if (this.busy) {
+          this.status = activeTool ? toolStatusLabel(activeTool.name) : "Working";
+        }
         transcriptChanged = true;
         break;
+      }
       case "tool_approval_requested":
         this.approval = {
           approvalId: event.approval_id || "",
@@ -234,6 +256,7 @@ export class TuiApp {
         transcriptChanged = this.finishThinking();
         transcriptChanged = this.finishRunningTools("Session closed") || transcriptChanged;
         this.busy = false;
+        this.turnStartedAt = undefined;
         this.status = "Session closed";
         break;
       case "input_queued":
@@ -243,6 +266,7 @@ export class TuiApp {
         if (this.approval?.turnId === event.turn_id) this.approval = undefined;
         transcriptChanged = this.finishThinking();
         this.busy = false;
+        this.turnStartedAt = undefined;
         this.streamOpen = false;
         this.status = "Ready";
         break;
@@ -251,6 +275,7 @@ export class TuiApp {
         transcriptChanged = this.finishThinking();
         transcriptChanged = this.finishRunningTools("Tool execution interrupted; effects may be partial") || transcriptChanged;
         this.busy = false;
+        this.turnStartedAt = undefined;
         this.streamOpen = false;
         this.status = `Turn interrupted${event.reason ? `: ${event.reason}` : ""}`;
         break;
@@ -258,6 +283,7 @@ export class TuiApp {
         this.finishThinking();
         this.finishRunningTools("Tool result unavailable after turn failure");
         this.busy = false;
+        this.turnStartedAt = undefined;
         this.streamOpen = false;
         this.status = event.text || "Runtime error";
         this.entries.push({ kind: "system", text: event.text || "Runtime error" });
@@ -267,7 +293,14 @@ export class TuiApp {
         this.status = "There is no active turn to interrupt";
         break;
     }
-    if (transcriptChanged) invalidateChatLayout(this.entries);
+    if (transcriptChanged) {
+      invalidateChatLayout(this.entries);
+      if (preserveScroll) {
+        const after = chatScrollMetrics(this.entries, width, height, 0, this.cwd);
+        const delta = after.totalLines - beforeTotal;
+        this.chatScroll = Math.max(0, Math.min(after.maxScroll, this.chatScroll + delta));
+      }
+    }
   }
 
   private approvalDetails(event: RuntimeEvent): string {
@@ -369,7 +402,7 @@ export class TuiApp {
         this.extendSelection(event.x, event.y, width, height);
         return;
       }
-      if (event.kind === "down" && event.button === 0 && event.x >= width - 3 && event.x < width - 1) {
+      if (event.kind === "down" && event.button === 0 && event.x >= width - 3 && event.x < width) {
         const metrics = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd);
         const trackRow = event.y - metrics.transcriptTop;
         if (metrics.maxScroll > 0 && trackRow >= 0 && trackRow < metrics.transcriptHeight) {
@@ -408,10 +441,23 @@ export class TuiApp {
     if (event.kind !== "move" && event.kind !== "down") return;
 
     if (this.page === "resume") {
+      if (event.kind === "down" && event.button === 0) {
+        if (resumeCloseButtonHit(width, event.x, event.y)) {
+          this.exitResumePage();
+          this.render();
+          return;
+        }
+        if (resumeSearchBarHit(width, event.x, event.y)) {
+          this.resumeSearching = true;
+          this.render();
+          return;
+        }
+      }
+      const filtered = this.filteredSessions();
       const index = resumeSessionIndexAt(
         width,
         height,
-        this.sessions.length,
+        filtered.length,
         this.selectedSession,
         event.x,
         event.y,
@@ -420,7 +466,7 @@ export class TuiApp {
       const changed = this.selectedSession !== index;
       this.selectedSession = index;
       if (event.kind === "down" && event.button === 0) {
-        const session = this.sessions[index];
+        const session = filtered[index];
         if (session) this.startSession(session.cwd, undefined, session.id);
         this.render();
       } else if (changed) {
@@ -513,6 +559,10 @@ export class TuiApp {
     const lines = chatScrollMetrics(this.entries, width, height, this.chatScroll, this.cwd).wrappedLines;
     const text = selectionText(lines, this.selection);
     if (!text) return;
+    this.copyToClipboard(text);
+  }
+
+  private copyToClipboard(text: string): void {
     const child = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
     child.on("error", () => {});
     child.stdin.write(text);
@@ -530,9 +580,10 @@ export class TuiApp {
     if (page === "chat") {
       this.scrollChat(-delta);
     } else {
+      const count = this.filteredSessions().length;
       this.selectedSession = Math.max(
         0,
-        Math.min(this.sessions.length - 1, this.selectedSession - delta),
+        Math.min(Math.max(0, count - 1), this.selectedSession - delta),
       );
     }
     this.render();
@@ -572,7 +623,10 @@ export class TuiApp {
     if (this.menuIndex === 0) {
       this.page = "resume";
       this.selectedSession = 0;
+      this.resumeQuery = "";
+      this.resumeSearching = false;
       this.status = "Loading sessions…";
+      if (!this.locationPath) this.refreshLocation();
       this.bridge.send({ op: "list_sessions", cwd: this.cwd });
     } else if (this.menuIndex === 1) {
       this.status = "Loading recent changes…";
@@ -582,32 +636,102 @@ export class TuiApp {
     }
   }
 
+  private filteredSessions(): SavedSession[] {
+    const query = this.resumeQuery.trim().toLowerCase();
+    if (!query) return this.sessions;
+    return this.sessions.filter(
+      (session) =>
+        session.title.toLowerCase().includes(query) ||
+        session.preview.toLowerCase().includes(query) ||
+        session.id.toLowerCase().includes(query),
+    );
+  }
+
+  private exitResumePage(): void {
+    this.page = "home";
+    this.resumeQuery = "";
+    this.resumeSearching = false;
+    this.status = "";
+  }
+
   private handleResumeKey(text: string, key: KeyPress): void {
-    if (key.name === "escape") {
-      this.page = "home";
-      this.status = "";
-    } else if (key.name === "up") {
+    const filtered = this.filteredSessions();
+    if (key.name === "up") {
       this.selectedSession = Math.max(0, this.selectedSession - 1);
-    } else if (key.name === "down") {
-      this.selectedSession = Math.min(Math.max(0, this.sessions.length - 1), this.selectedSession + 1);
-    } else if (key.name === "pageup") {
+      return;
+    }
+    if (key.name === "down") {
+      this.selectedSession = Math.min(Math.max(0, filtered.length - 1), this.selectedSession + 1);
+      return;
+    }
+    if (key.name === "pageup") {
       this.selectedSession = Math.max(0, this.selectedSession - 8);
-    } else if (key.name === "pagedown") {
-      this.selectedSession = Math.min(Math.max(0, this.sessions.length - 1), this.selectedSession + 8);
-    } else if (key.name === "return") {
-      const selected = this.sessions[this.selectedSession];
+      return;
+    }
+    if (key.name === "pagedown") {
+      this.selectedSession = Math.min(Math.max(0, filtered.length - 1), this.selectedSession + 8);
+      return;
+    }
+    if (key.name === "return") {
+      const selected = filtered[this.selectedSession];
       if (selected) this.startSession(selected.cwd, undefined, selected.id);
+      else if (this.resumeSearching) this.resumeSearching = false;
+      return;
+    }
+
+    if (this.resumeSearching) {
+      if (key.name === "escape") {
+        this.resumeQuery = "";
+        this.resumeSearching = false;
+        this.selectedSession = 0;
+        return;
+      }
+      if (key.name === "backspace") {
+        if (this.resumeQuery) {
+          this.resumeQuery = removeLastCharacter(this.resumeQuery);
+          this.selectedSession = 0;
+        } else {
+          this.resumeSearching = false;
+        }
+        return;
+      }
+      if (!key.ctrl && !key.meta && text && isPrintable(text)) {
+        this.resumeQuery += text;
+        this.selectedSession = 0;
+      }
+      return;
+    }
+
+    if (key.name === "escape") {
+      if (this.resumeQuery) {
+        this.resumeQuery = "";
+        this.selectedSession = 0;
+      } else {
+        this.exitResumePage();
+      }
+    } else if (!key.ctrl && !key.meta && text === "/") {
+      this.resumeSearching = true;
     } else if (!key.ctrl && !key.meta && !key.shift && (key.name === "d" || text === "d")) {
       this.deleteSelectedSession();
+    } else if (!key.ctrl && !key.meta && !key.shift && (key.name === "y" || text === "y")) {
+      const selected = filtered[this.selectedSession];
+      if (selected) {
+        this.copyToClipboard(selected.id);
+        this.status = "Copied session id";
+      }
     }
   }
 
   private deleteSelectedSession(): void {
-    const selected = this.sessions[this.selectedSession];
+    const filtered = this.filteredSessions();
+    const selected = filtered[this.selectedSession];
     if (!selected || this.pendingDeletes.has(selected.id)) return;
     this.pendingDeletes.add(selected.id);
     this.sessions = this.sessions.filter((session) => session.id !== selected.id);
-    this.selectedSession = Math.min(this.selectedSession, Math.max(0, this.sessions.length - 1));
+    this.selectedSession = Math.min(
+      this.selectedSession,
+      Math.max(0, this.filteredSessions().length - 1),
+    );
     this.status = "";
     this.bridge.send({ op: "delete_session", thread_id: selected.id, cwd: this.cwd });
   }
@@ -682,7 +806,7 @@ export class TuiApp {
     void readGitBranch(cwd).then((branch) => {
       if (this.closing || request !== this.locationRequest || this.cwd !== cwd) return;
       this.locationBranch = branch || "";
-      if (this.page === "chat") this.render();
+      if (this.page === "chat" || this.page === "resume") this.render();
     });
   }
 
@@ -777,26 +901,52 @@ export class TuiApp {
     this.entries.push({ kind: "user", text, expanded: false });
     invalidateChatLayout(this.entries);
     this.chatScroll = 0;
+    if (!this.busy) this.turnStartedAt = Date.now();
     this.status = this.busy ? "Steering message sent" : "Working";
     this.bridge.send({ op: "submit", text });
   }
 
+  private syncSpinnerTimer(): void {
+    const animate =
+      !this.closing &&
+      ((this.page === "chat" && this.busy && !this.approval) || this.page === "loading");
+    if (animate && !this.spinnerTimer) {
+      this.spinnerTimer = setInterval(() => {
+        this.spinnerFrame += 1;
+        this.render();
+      }, 80);
+    } else if (!animate && this.spinnerTimer) {
+      clearInterval(this.spinnerTimer);
+      this.spinnerTimer = undefined;
+    }
+  }
+
   private render(): void {
     if (this.closing) return;
+    this.syncSpinnerTimer();
     const width = Math.max(40, process.stdout.columns || 80);
     const height = Math.max(18, process.stdout.rows || 24);
     let lines: string[];
+    let cursor: CursorPosition | undefined;
     if (this.page === "resume") {
-      lines = renderResume({
+      const filtered = this.filteredSessions();
+      const frame = renderResume({
         width,
         height,
         cwd: this.cwd,
-        sessions: this.sessions,
+        branch: this.locationBranch,
+        path: this.locationPath || abbreviateHome(this.cwd),
+        sessions: filtered,
+        totalSessions: this.sessions.length,
         selected: this.selectedSession,
+        query: this.resumeQuery,
+        searching: this.resumeSearching,
         status: this.status,
       });
+      lines = frame.lines;
+      cursor = frame.cursor;
     } else if (this.page === "chat") {
-      lines = renderChat({
+      const frame = renderChat({
         width,
         height,
         provider: this.provider,
@@ -806,18 +956,23 @@ export class TuiApp {
         cwd: this.cwd,
         entries: this.entries,
         busy: this.busy,
+        approvalOpen: Boolean(this.approval),
         status: this.status,
+        elapsedMs: this.busy && this.turnStartedAt ? Date.now() - this.turnStartedAt : undefined,
+        spinnerFrame: this.spinnerFrame,
         draft: this.draft,
         scroll: this.chatScroll,
         selection: this.selection,
       });
+      lines = frame.lines;
+      cursor = frame.cursor;
     } else if (this.page === "changelog") {
       lines = renderChangelog(width, height, this.changelog, this.cwd);
     } else {
       const homeStatus = this.page === "loading"
           ? this.status || "Starting…"
           : this.status;
-      lines = renderHome({
+      const frame = renderHome({
         width,
         height,
         cwd: this.cwd,
@@ -827,12 +982,17 @@ export class TuiApp {
         menuIndex: this.menuIndex,
         draft: this.draft,
         status: homeStatus,
+        loading: this.page === "loading",
+        spinnerFrame: this.spinnerFrame,
       });
+      lines = frame.lines;
+      cursor = this.page === "loading" ? undefined : frame.cursor;
     }
     if (this.approval && this.page === "chat") {
       lines = renderApproval(lines, width, height, this.approval);
+      cursor = undefined;
     }
-    this.terminal.draw(lines);
+    this.terminal.draw(lines, cursor);
   }
 
   private onBridgeExit(code: number): void {
@@ -848,6 +1008,8 @@ export class TuiApp {
   private quit(): void {
     if (this.closing) return;
     this.closing = true;
+    if (this.spinnerTimer) clearInterval(this.spinnerTimer);
+    this.spinnerTimer = undefined;
     if (this.wheelFrameTimer) clearTimeout(this.wheelFrameTimer);
     this.wheelFrameTimer = undefined;
     this.pendingWheelDelta = 0;
@@ -856,6 +1018,21 @@ export class TuiApp {
     this.terminal.restore();
     this.bridge.stop();
     this.shutdownTimer = setTimeout(() => this.bridge.kill(), 3000);
+  }
+}
+
+function toolStatusLabel(name?: string): string {
+  switch (name) {
+    case "read_file":
+      return "Reading file";
+    case "rg":
+      return "Searching codebase";
+    case "exec_command":
+      return "Running command";
+    case "apply_patch":
+      return "Applying patch";
+    default:
+      return name ? `Running ${name}` : "Working";
   }
 }
 

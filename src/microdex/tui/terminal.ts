@@ -12,12 +12,21 @@ export type MouseEvent = {
   pressed: boolean;
 };
 
+export type CursorPosition = {
+  x: number;
+  y: number;
+};
+
 export class Terminal {
   private active = false;
+  private needsClear = true;
   private keyHandler: ((text: string, key: KeyPress) => void) | undefined;
   private mouseHandler: ((event: MouseEvent) => void) | undefined;
   private mouseBuffer: string | undefined;
-  private readonly resizeHandler = () => this.renderCurrent?.();
+  private readonly resizeHandler = () => {
+    this.needsClear = true;
+    this.renderCurrent?.();
+  };
   private renderCurrent: (() => void) | undefined;
 
   start(
@@ -29,6 +38,7 @@ export class Terminal {
     }
     if (this.active) return;
     this.active = true;
+    this.needsClear = true;
     this.keyHandler = onKey;
     this.mouseHandler = onMouse;
     emitKeypressEvents(process.stdin);
@@ -44,11 +54,22 @@ export class Terminal {
     this.renderCurrent = callback;
   }
 
-  draw(lines: string[]): void {
+  draw(lines: string[], cursor?: CursorPosition): void {
     if (!this.active) return;
     const columns = Math.max(1, process.stdout.columns || 80);
+    const rows = Math.max(1, process.stdout.rows || 24);
     const painted = lines.map((line) => paintScreenLine(line, columns));
-    process.stdout.write(`${clearScreen}${painted.join("\r\n")}`);
+    const frameStart = this.needsClear ? clearScreen : "\x1b[H";
+    this.needsClear = false;
+    let cursorSuffix = "\x1b[?25l";
+    if (cursor) {
+      const col = Math.max(0, Math.min(columns - 1, cursor.x)) + 1;
+      const row = Math.max(0, Math.min(rows - 1, cursor.y)) + 1;
+      cursorSuffix = `\x1b[${row};${col}H\x1b[1 q\x1b[?25h`;
+    }
+    process.stdout.write(
+      `\x1b[?2026h\x1b[?25l${frameStart}${painted.join("\r\n")}${cursorSuffix}\x1b[?2026l`,
+    );
   }
 
   restore(): void {
@@ -58,7 +79,7 @@ export class Terminal {
     process.stdin.pause();
     process.stdin.removeAllListeners("keypress");
     this.mouseBuffer = undefined;
-    process.stdout.write("\x1b[?1003l\x1b[?1006l\x1b[0m\x1b[?25h\x1b[?1049l\x1b]0;\u0007");
+    process.stdout.write("\x1b[?2026l\x1b[?1003l\x1b[?1006l\x1b[0 q\x1b[0m\x1b[?25h\x1b[?1049l\x1b]0;\u0007");
   }
 
   private readonly handleKeypress = (text: string, key: KeyPress) => {

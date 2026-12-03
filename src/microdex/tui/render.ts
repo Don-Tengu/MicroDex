@@ -1,7 +1,12 @@
 import type { SavedSession } from "./protocol.ts";
+import type { CursorPosition } from "./terminal.ts";
 import {
+  BOLD,
   RESET,
+  bandBg,
   border,
+  diffGreen,
+  grayDim,
   muted,
   screenBg,
   scrollThumb,
@@ -21,10 +26,16 @@ import {
 
 export type { HitTarget, TranscriptEntry };
 
+export type RenderedFrame = {
+  lines: string[];
+  cursor?: CursorPosition;
+};
+
 const REVERSE = "\x1b[7m";
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const HOME_MENU_ITEMS = ["Resume Session", "Changelog", "Quit"];
-/** Tip line plus the three-row composer pinned to the bottom of the home screen. */
-const HOME_FOOTER_ROWS = 4;
+/** Tip line, blank gap, plus the three-row composer pinned to the bottom of the home screen. */
+const HOME_FOOTER_ROWS = 5;
 const transcriptLayoutCache = new WeakMap<TranscriptEntry[], Map<string, { lines: string[]; hits: TranscriptHit[] }>>();
 
 type HomeMenuLayout = {
@@ -75,7 +86,9 @@ export function renderHome(view: {
   menuIndex: number;
   draft: string;
   status: string;
-}): string[] {
+  loading?: boolean;
+  spinnerFrame?: number;
+}): RenderedFrame {
   const lines = blankFrame(view.width, view.height);
   const menu = HOME_MENU_ITEMS;
   const { cardWidth, start } = homeMenuLayout(view.width, view.height);
@@ -105,17 +118,39 @@ export function renderHome(view: {
     put(lines, start + index, center(styled, cardWidth, view.width));
   });
 
-  const tip = view.status
-    ? `${text}${view.status}${RESET}`
-    : `${muted}Type a task and press Enter to start in this directory.${RESET}`;
-  put(lines, view.height - HOME_FOOTER_ROWS, fit(tip, view.width));
+  const tip = view.loading
+    ? formatStatusLine(view.status || "Starting…", {
+        animated: true,
+        frame: view.spinnerFrame ?? 0,
+        maxWidth: Math.max(8, view.width - INSET * 2),
+      })
+    : view.status
+      ? formatStatusLine(view.status, {
+          animated: false,
+          frame: 0,
+          maxWidth: Math.max(8, view.width - INSET * 2),
+        })
+      : `${muted}Type a task and press Enter to start in this directory.${RESET}`;
+  put(lines, view.height - HOME_FOOTER_ROWS, padRow(`${" ".repeat(INSET)}${tip}`, view.width));
+  const composerTop = view.height - 3;
   const composer = composerFrame(view.width, view.draft, view.provider, view.model);
-  composer.forEach((line, index) => put(lines, view.height - 3 + index, line));
-  return lines;
+  composer.lines.forEach((line, index) => put(lines, composerTop + index, line));
+  return {
+    lines,
+    cursor: { x: composer.cursorX, y: composerTop + 1 },
+  };
 }
 
 function resumeListLayout(height: number): { top: number; rows: number } {
-  return { top: 3, rows: Math.max(1, height - 6) };
+  return { top: 6, rows: Math.max(1, height - 9) };
+}
+
+export function resumeCloseButtonHit(width: number, x: number, y: number): boolean {
+  return y === 2 && x >= Math.max(0, width - 6) && x < width - 1;
+}
+
+export function resumeSearchBarHit(width: number, x: number, y: number): boolean {
+  return y === 4 && x >= 2 && x < Math.max(2, width - 16);
 }
 
 export function resumeSessionIndexAt(
@@ -126,7 +161,7 @@ export function resumeSessionIndexAt(
   x: number,
   y: number,
 ): number | undefined {
-  if (x < 0 || x >= width) return undefined;
+  if (x < 0 || x >= width || sessionCount <= 0) return undefined;
   const layout = resumeListLayout(height);
   const startIndex = Math.max(
     0,
@@ -143,14 +178,72 @@ export function renderResume(view: {
   width: number;
   height: number;
   cwd: string;
+  branch?: string;
+  path?: string;
   sessions: SavedSession[];
+  totalSessions?: number;
   selected: number;
+  query?: string;
+  searching?: boolean;
   status: string;
-}): string[] {
+}): RenderedFrame {
   const lines = blankFrame(view.width, view.height);
-  put(lines, 0, fit(`${text}Resume Session${RESET}${muted}  ${view.cwd}${RESET}`, view.width));
-  put(lines, 1, fit(`${muted}${view.sessions.length} sessions in this directory${RESET}`, view.width));
-  put(lines, 2, fit(muted + "-".repeat(view.width) + RESET, view.width));
+  const displayPath = view.path || view.cwd;
+  const branchPrefix = view.branch ? `⎇ ${view.branch}  ` : "";
+  const clippedPath = clipPlain(displayPath, Math.max(8, view.width - 4 - width(branchPrefix)));
+  const location = view.branch
+    ? `${muted}⎇ ${textSecondary}${clipPlain(view.branch, Math.max(4, view.width - 6))}  ${muted}${clippedPath}${RESET}`
+    : `${muted}${clippedPath}${RESET}`;
+  put(lines, 0, padRow(`  ${location}`, view.width));
+
+  const closeLabel = "[x]";
+  const titleText = "Resume session";
+  const headerGap = Math.max(1, view.width - 2 - width(titleText) - closeLabel.length - 2);
+  put(
+    lines,
+    2,
+    padRow(`  ${BOLD}${text}${titleText}${RESET}${" ".repeat(headerGap)}${muted}${closeLabel}${RESET}`, view.width),
+  );
+  put(lines, 3, `${grayDim}${"─".repeat(view.width)}${RESET}`);
+
+  const query = view.query || "";
+  const searching = Boolean(view.searching);
+  const totalCount = view.totalSessions ?? view.sessions.length;
+  const countLabel = query.trim()
+    ? `${view.sessions.length}/${totalCount} sessions`
+    : `${totalCount} ${totalCount === 1 ? "session" : "sessions"}`;
+  const maxSearchWidth = Math.max(8, view.width - 4 - width(countLabel) - 2);
+  let searchShown: string;
+  let searchPlainWidth: number;
+  let cursor: CursorPosition | undefined;
+  if (searching) {
+    const fitted = fitTailInput("/ ", query, maxSearchWidth);
+    searchPlainWidth = fitted.cursorOffset;
+    searchShown = `${text}${fitted.shown}${RESET}`;
+    cursor = { x: 2 + fitted.cursorOffset, y: 4 };
+  } else if (query) {
+    const clipped = clipPlain(`/ ${query}`, maxSearchWidth);
+    searchPlainWidth = width(clipped);
+    searchShown = `${text}${clipped}${RESET}`;
+  } else {
+    const clipped = clipPlain("/ to search", maxSearchWidth);
+    searchPlainWidth = width(clipped);
+    searchShown = `${muted}${clipped}${RESET}`;
+  }
+  const searchGap = Math.max(1, view.width - 2 - searchPlainWidth - width(countLabel) - 2);
+  put(
+    lines,
+    4,
+    padRow(`  ${searchShown}${" ".repeat(searchGap)}${muted}${countLabel}${RESET}`, view.width),
+  );
+
+  const groupLabel = clipPlain(resumeGroupLabel(view.cwd), Math.max(8, view.width - 10));
+  const trailingRule = Math.max(0, view.width - 4 - width(groupLabel));
+  put(
+    lines,
+    5,
+    `${grayDim}── ${textSecondary}${groupLabel}${grayDim} ${"─".repeat(trailingRule)}${RESET}`,
+  );
 
   const { top, rows: availableRows } = resumeListLayout(view.height);
   const selected = Math.min(view.selected, Math.max(0, view.sessions.length - 1));
@@ -158,26 +251,71 @@ export function renderResume(view: {
     0,
     Math.min(selected - availableRows + 1, view.sessions.length - availableRows),
   );
+  const emptyBudget = Math.max(8, view.width - 4);
   if (view.sessions.length === 0) {
-    put(lines, top, fit(`${muted}No sessions found for this directory.${RESET}`, view.width));
+    if (view.status === "Loading sessions…") {
+      put(lines, top + 1, padRow(`  ${muted}${clipPlain("Loading sessions…", emptyBudget)}${RESET}`, view.width));
+    } else if (query.trim()) {
+      put(
+        lines,
+        top + 1,
+        padRow(`  ${textSecondary}${clipPlain(`No sessions match "${query}".`, emptyBudget)}${RESET}`, view.width),
+      );
+      put(lines, top + 2, padRow(`  ${muted}${clipPlain("Press Esc to clear search.", emptyBudget)}${RESET}`, view.width));
+    } else {
+      put(lines, top + 1, padRow(`  ${textSecondary}${clipPlain("No sessions found in this directory.", emptyBudget)}${RESET}`, view.width));
+      put(
+        lines,
+        top + 2,
+        padRow(`  ${muted}${clipPlain("Press Esc to go back and start a conversation from the home screen.", emptyBudget)}${RESET}`, view.width),
+      );
+    }
   } else {
     view.sessions.slice(startIndex, startIndex + availableRows).forEach((session, offset) => {
       const row = top + offset;
+      const isSelected = selected === startIndex + offset;
       const date = relativeDate(session.updated_at);
-      const titleWidth = Math.max(8, view.width - date.length - 6);
-      const label = fit(session.title || "Untitled session", titleWidth);
-      const full = fit(`› ${label}${" ".repeat(Math.max(1, view.width - 3 - width(label) - date.length))}${date}`, view.width);
-      put(lines, row, selected === startIndex + offset ? `${REVERSE}${full}${RESET}` : full);
+      const titleBudget = Math.max(8, view.width - 2 - 2 - date.length - 4);
+      const label = clipPlain(session.title || "Untitled session", titleBudget);
+      const rowGap = Math.max(2, view.width - 2 - 2 - width(label) - date.length - 2);
+      if (isSelected) {
+        put(
+          lines,
+          row,
+          `${bandBg}${text}  › ${label}${" ".repeat(rowGap)}${textSecondary}${date}  ${RESET}`,
+        );
+      } else {
+        put(
+          lines,
+          row,
+          `  ${muted}› ${textSecondary}${label}${" ".repeat(rowGap)}${muted}${date}  ${RESET}`,
+        );
+      }
     });
   }
 
-  if (view.status) put(lines, view.height - 3, fit(`${warning}${view.status}${RESET}`, view.width));
-  put(
-    lines,
-    view.height - 2,
-    fit(`${muted}↑↓/PgUp/PgDn navigate  ·  Enter resume  ·  d delete  ·  Esc back${RESET}`, view.width),
-  );
-  return lines;
+  if (view.status && view.status !== "Loading sessions…") {
+    const statusColor = view.status === "Copied session id" ? textSecondary : warning;
+    put(lines, view.height - 3, padRow(`  ${statusColor}${clipPlain(view.status, Math.max(8, view.width - 4))}${RESET}`, view.width));
+  }
+  put(lines, view.height - 2, `${grayDim}${"─".repeat(view.width)}${RESET}`);
+  const hints: Array<[string, string]> = searching
+    ? [
+        ["Esc", "clear"],
+        ["Enter", "select"],
+        ["↑/↓", "navigate"],
+        ["Backspace", "erase"],
+      ]
+    : [
+        ["Esc", "back"],
+        ["Enter", "select"],
+        ["↑/↓", "navigate"],
+        ["/", "search"],
+        ["d", "delete"],
+        ["y", "copy id"],
+      ];
+  put(lines, view.height - 1, padRow(formatKeyHints(hints, view.width), view.width));
+  return { lines, cursor };
 }
 
 export function renderChat(view: {
@@ -190,11 +328,14 @@ export function renderChat(view: {
   cwd: string;
   entries: TranscriptEntry[];
   busy: boolean;
+  approvalOpen?: boolean;
   status: string;
+  elapsedMs?: number;
+  spinnerFrame?: number;
   draft: string;
   scroll: number;
   selection?: TextSelection | null;
-}): string[] {
+}): RenderedFrame {
   const lines = blankFrame(view.width, view.height);
   const location = view.branch
     ? `${textSecondary}${view.branch}${RESET}  ${muted}${view.path}${RESET}`
@@ -228,11 +369,29 @@ export function renderChat(view: {
     }
   }
 
-  if (view.status) put(lines, view.height - 6, fit(`${muted}${view.status}${RESET}`, view.width));
+  if (view.status) {
+    const formattedStatus = formatStatusLine(view.status, {
+      animated: view.busy && !view.approvalOpen,
+      approval: Boolean(view.approvalOpen),
+      frame: view.spinnerFrame ?? 0,
+      elapsedMs: view.elapsedMs,
+      maxWidth: Math.max(8, view.width - INSET * 2),
+    });
+    put(lines, view.height - 7, padRow(`${" ".repeat(INSET)}${formattedStatus}`, view.width));
+  }
+  const composerTop = view.height - 5;
   const composer = composerFrame(view.width, view.draft, view.provider, view.model);
-  composer.forEach((line, index) => put(lines, view.height - 5 + index, line));
-  put(lines, view.height - 1, fit(`${muted}${view.busy ? "Enter steer" : "Enter send"}  ·  Ctrl+C interrupt  ·  Ctrl+Q quit${RESET}`, view.width));
-  return lines;
+  composer.lines.forEach((line, index) => put(lines, composerTop + index, line));
+  const footerHints: Array<[string, string]> = [
+    ["Enter", view.busy ? "steer" : "send"],
+    ["Ctrl+C", "interrupt"],
+    ["Ctrl+Q", "quit"],
+  ];
+  put(lines, view.height - 1, padRow(formatKeyHints(footerHints, view.width, "  ·  "), view.width));
+  return {
+    lines,
+    cursor: { x: composer.cursorX, y: composerTop + 1 },
+  };
 }
 
 export function chatScrollLimit(
@@ -265,7 +424,7 @@ export function chatScrollMetrics(
   cwd: string,
 ): ChatScrollMetrics {
   const transcriptTop = 3;
-  const transcriptBottom = Math.max(transcriptTop, height - 6);
+  const transcriptBottom = Math.max(transcriptTop, height - 8);
   const transcriptHeight = transcriptBottom - transcriptTop;
   const layout = cachedTranscriptLayout(entries, width - 3, cwd);
   const wrappedLines = layout.lines;
@@ -552,37 +711,58 @@ function fit(text: string, widthLimit: number): string {
   return output + "…" + " ".repeat(Math.max(0, widthLimit - used - 1));
 }
 
-function composerFrame(widthLimit: number, draft: string, provider: string, model: string): string[] {
+function composerFrame(
+  widthLimit: number,
+  draft: string,
+  provider: string,
+  model: string,
+): { lines: string[]; cursorX: number } {
   const frameWidth = Math.max(0, widthLimit - 2);
   const composerInnerWidth = Math.max(0, widthLimit - 4);
   const providerModel = [provider, model].filter(Boolean).join(" · ");
   const modelWidth = Math.min(width(providerModel), Math.max(0, composerInnerWidth - 10));
   const promptWidth = Math.max(0, composerInnerWidth - modelWidth - (modelWidth > 0 ? 1 : 0));
-  const promptText = fitInput(draft, promptWidth);
+  const prompt = fitInput(draft, promptWidth);
   const modelText = modelWidth > 0 ? fit(providerModel, modelWidth) : "";
-  const spacer = " ".repeat(Math.max(0, composerInnerWidth - width(promptText) - width(modelText)));
-  return [
-    `${border}╭${"─".repeat(frameWidth)}╮${RESET}`,
-    `${border}│${RESET} ${text}${promptText}${RESET}${spacer}${muted}${modelText}${RESET} ${border}│${RESET}`,
-    `${border}╰${"─".repeat(frameWidth)}╯${RESET}`,
-  ];
+  const spacer = " ".repeat(Math.max(0, composerInnerWidth - width(prompt.text) - width(modelText)));
+  return {
+    lines: [
+      `${border}╭${"─".repeat(frameWidth)}╮${RESET}`,
+      `${border}│${RESET} ${text}${prompt.text}${RESET}${spacer}${muted}${modelText}${RESET} ${border}│${RESET}`,
+      `${border}╰${"─".repeat(frameWidth)}╯${RESET}`,
+    ],
+    cursorX: 2 + prompt.cursorOffset,
+  };
 }
 
-function fitInput(draft: string, widthLimit: number): string {
-  if (widthLimit <= 0) return "";
-  const prefix = "› ";
-  const cursor = "▏";
-  const full = `${prefix}${draft}${cursor}`;
-  if (width(full) <= widthLimit) return full + " ".repeat(widthLimit - width(full));
-
-  const tailBudget = Math.max(0, widthLimit - width(prefix) - width("…") - width(cursor));
+function fitTailInput(
+  prefix: string,
+  value: string,
+  widthLimit: number,
+): { shown: string; cursorOffset: number } {
+  if (widthLimit <= 0) return { shown: "", cursorOffset: 0 };
+  const maxTextBudget = Math.max(0, widthLimit - 1);
+  const full = `${prefix}${value}`;
+  if (width(full) <= maxTextBudget) {
+    return { shown: full, cursorOffset: width(full) };
+  }
+  const tailBudget = Math.max(0, maxTextBudget - width(prefix) - width("…"));
   let tail = "";
-  for (const character of Array.from(draft).reverse()) {
+  for (const character of Array.from(value).reverse()) {
     if (width(character) + width(tail) > tailBudget) break;
     tail = character + tail;
   }
-  const truncated = `${prefix}…${tail}${cursor}`;
-  return truncated + " ".repeat(Math.max(0, widthLimit - width(truncated)));
+  const shown = `${prefix}…${tail}`;
+  return { shown, cursorOffset: width(shown) };
+}
+
+function fitInput(draft: string, widthLimit: number): { text: string; cursorOffset: number } {
+  if (widthLimit <= 0) return { text: "", cursorOffset: 0 };
+  const { shown, cursorOffset } = fitTailInput("› ", draft, widthLimit);
+  return {
+    text: shown + " ".repeat(Math.max(0, widthLimit - cursorOffset)),
+    cursorOffset,
+  };
 }
 
 function width(text: string): number {
@@ -596,6 +776,121 @@ function width(text: string): number {
         : 1;
   }
   return total;
+}
+
+function padRow(row: string, widthLimit: number): string {
+  const plainWidth = width(stripCsi(row));
+  const gap = widthLimit - plainWidth;
+  return gap > 0 ? row + " ".repeat(gap) : row;
+}
+
+function clipPlain(raw: string, widthLimit: number): string {
+  if (widthLimit <= 0) return "";
+  if (width(raw) <= widthLimit) return raw;
+  let output = "";
+  let used = 0;
+  for (const character of Array.from(raw)) {
+    const characterWidth = width(character);
+    if (used + characterWidth > Math.max(0, widthLimit - 1)) break;
+    output += character;
+    used += characterWidth;
+  }
+  return `${output}…`;
+}
+
+function resumeGroupLabel(cwd: string): string {
+  const parts = cwd.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[parts.length - 2]}-${parts[parts.length - 1]}`;
+  return parts[0] || cwd || "sessions";
+}
+
+function formatKeyHints(
+  items: Array<[string, string]>,
+  widthLimit: number,
+  separator = "  |  ",
+): string {
+  let output = "  ";
+  let used = 2;
+  const useColon = separator.includes("|");
+  for (const [key, label] of items) {
+    const separatorPlain = output === "  " ? "" : separator;
+    const itemPlain = useColon ? `${key}:${label}` : `${key} ${label}`;
+    const needed = separatorPlain.length + width(itemPlain);
+    if (used + needed > Math.max(4, widthLimit - 2)) break;
+    if (separatorPlain) output += `${grayDim}${separator}`;
+    output += useColon ? `${text}${key}${muted}:${label}` : `${text}${key} ${muted}${label}`;
+    used += needed;
+  }
+  return `${output}${RESET}`;
+}
+
+function formatStatusLine(
+  rawStatus: string,
+  options: {
+    animated: boolean;
+    approval?: boolean;
+    frame: number;
+    elapsedMs?: number;
+    maxWidth: number;
+  },
+): string {
+  const elapsed =
+    options.animated && options.elapsedMs !== undefined && options.elapsedMs >= 500
+      ? ` · ${formatElapsed(options.elapsedMs)}`
+      : "";
+  const labelBudget = Math.max(6, options.maxWidth - 2 - width(elapsed));
+  const label = clipPlain(rawStatus, labelBudget);
+
+  if (options.approval) {
+    return `${warning}◆ ${textSecondary}${label}${RESET}`;
+  }
+  if (options.animated) {
+    const spinner = SPINNER_FRAMES[options.frame % SPINNER_FRAMES.length];
+    return `${textSecondary}${spinner} ${shimmerText(label, options.frame)}${grayDim}${elapsed}${RESET}`;
+  }
+  const lower = label.toLowerCase();
+  if (
+    lower.includes("interrupt") ||
+    lower.includes("error") ||
+    lower.includes("exited") ||
+    lower.includes("denied") ||
+    lower.includes("no active turn") ||
+    lower.includes("closed")
+  ) {
+    return `${warning}● ${textSecondary}${label}${RESET}`;
+  }
+  if (lower === "ready" || lower.startsWith("approved")) {
+    return `${diffGreen}● ${muted}${label}${RESET}`;
+  }
+  return `${muted}· ${label}${RESET}`;
+}
+
+function shimmerText(raw: string, tick: number): string {
+  const chars = Array.from(raw);
+  if (chars.length === 0) return "";
+  const cycle = chars.length + 12;
+  const head = (tick % cycle) - 4;
+  let output = "";
+  let prevIntensity = -1;
+  for (let index = 0; index < chars.length; index += 1) {
+    const dist = Math.abs(index - head);
+    const intensity = Math.max(0, 1 - dist / 3.5);
+    const channel = Math.round(108 + (225 - 108) * intensity);
+    if (channel !== prevIntensity) {
+      output += `\x1b[38;2;${channel};${channel};${channel}m`;
+      prevIntensity = channel;
+    }
+    output += chars[index];
+  }
+  return `${output}${RESET}`;
+}
+
+function formatElapsed(ms: number): string {
+  const totalSeconds = Math.max(0, ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.floor(totalSeconds % 60);
+  return `${mins}m${String(secs).padStart(2, "0")}s`;
 }
 
 function relativeDate(value: string): string {
